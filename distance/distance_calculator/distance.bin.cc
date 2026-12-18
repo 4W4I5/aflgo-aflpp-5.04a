@@ -43,8 +43,23 @@ static inline std::string node_name(const std::string &name) {
     }
 }
 
+/* Tolerant BB-name parsing (KNOWN-ISSUES #15/#19): name lists may carry
+   surrounding whitespace and the trailing colon that aflgo-pass appends to
+   BBnames.txt entries ("<file>:<line>:"). Normalise to the bare
+   "<file>:<line>" form so graph matching, distance-map keys and output all
+   agree, regardless of which spelling a producer or user supplied. */
+static inline std::string norm_bb_name(const std::string &in) {
+    std::string s = in;
+    bo::trim(s);
+    while (!s.empty() && s.back() == ':')
+        s.pop_back();
+    return s;
+}
+
 std::vector<vertex_desc> find_nodes(const graph_t &G, const std::string &name){
-    std::string n_name = node_name(name);
+    std::string bare = norm_bb_name(name);
+    if (bare.empty()) return {};
+    std::string n_name = node_name(bare);
     // memoization
     static unordered_map<std::string, std::vector<vertex_desc>> mem;
     auto ver_itr = mem.find(n_name);
@@ -80,11 +95,16 @@ inline void init_distances_from(const graph_t &G, vertex_desc from, std::vector<
 
 void distance(
     const graph_t &G,
-    const std::string &name,
+    const std::string &raw_name,
     const std::vector<vertex_desc> &targets,
     std::ofstream &out,
     unordered_map<std::string, double> &bb_distance
 ) {
+    /* KNOWN-ISSUES #19: accept names with whitespace / trailing colons and
+       emit the normalised bare "<file>:<line>" key. */
+    const std::string name = norm_bb_name(raw_name);
+    if (name.empty()) return;
+
     if (not is_cg and bb_distance.find(name) != bb_distance.end()) {
         out << name << "," << bo::lexical_cast<std::string>(10 * bb_distance[name]) << "\n";
         return;
@@ -144,7 +164,12 @@ std::vector<vertex_desc> cg_calculation(
         }
     }
     if (targets.empty()) {
-        cout << "No targets available\n";
+        /* KNOWN-ISSUES #18: say why nothing was computed instead of a
+           silent empty result. */
+        cerr << "[!] WARNING: none of the target lines matched a node in "
+                "this graph; distances cannot be computed (the -t file must "
+                "list names that appear as nodes, e.g. function names for "
+                "the call graph)\n";
         exit(0);
     }
     return targets;
@@ -191,30 +216,49 @@ std::vector<vertex_desc> cfg_calculation(
                  << line << "\" (expected <bb>,<function>)\n";
             continue;
         }
-        if (not find_nodes(G, splits[0]).empty()) {
-            if (cg_distance.find(splits[1]) != cg_distance.end()) {
-                if (bb_distance.find(splits[0]) != bb_distance.end()) {
-                    if (bb_distance[splits[0]] > cg_distance[splits[1]]) {
-                        bb_distance[splits[0]] = cg_distance[splits[1]];
+        std::string bb = norm_bb_name(splits[0]);
+        std::string fn = norm_bb_name(splits[1]);
+        if (not bb.empty() && not find_nodes(G, bb).empty()) {
+            if (cg_distance.find(fn) != cg_distance.end()) {
+                if (bb_distance.find(bb) != bb_distance.end()) {
+                    if (bb_distance[bb] > cg_distance[fn]) {
+                        bb_distance[bb] = cg_distance[fn];
                     }
                 } else {
-                    bb_distance[splits[0]] = cg_distance[splits[1]];
+                    bb_distance[bb] = cg_distance[fn];
                 }
             }
         }
     }
     cout << "Adding target BBs (if any)..\n";
+    unsigned n_tlines = 0, n_tmatched = 0;
     for (std::string line; getline(targets_stream, line); ) {
         bo::trim(line);
-        std::vector<std::string> splits;
-        bo::algorithm::split(splits, line, bo::is_any_of("/"));;
+        if (line.empty()) continue;
+        ++n_tlines;
         size_t found = line.find_last_of('/');
         if (found != std::string::npos)
             line = line.substr(found+1);
-        if (not find_nodes(G, splits[0]).empty()) {
-            bb_distance[line] = 0.0;
-            cout << "Added target BB " << line << "!\n";
+        std::string bb = norm_bb_name(line);
+        if (bb.empty()) continue;
+        if (not find_nodes(G, bb).empty()) {
+            bb_distance[bb] = 0.0;
+            ++n_tmatched;
+            cout << "Added target BB " << bb << "!\n";
         }
+    }
+    /* KNOWN-ISSUES #18: report partial/total target misses instead of
+       passing silently with an empty result. */
+    if (n_tlines == 0) {
+        cerr << "[!] WARNING: the targets file is empty; no target BB was "
+                "seeded for this graph\n";
+    } else if (n_tmatched == 0) {
+        cerr << "[!] WARNING: none of the " << n_tlines << " target line(s) "
+                "matched a node in this control-flow graph (check "
+                "<file>:<line> formatting against the CFG labels)\n";
+    } else if (n_tmatched < n_tlines) {
+        cerr << "[!] WARNING: only " << n_tmatched << " of " << n_tlines
+             << " target line(s) matched a node in this control-flow graph\n";
     }
     return targets;
 }

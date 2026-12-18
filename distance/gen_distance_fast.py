@@ -164,7 +164,10 @@ def calculating_distances(args):
             with log_p.open("w") as f:
                 f.write(err.stderr.decode())
             abort(args)
-        if not callgraph_distance.exists():
+        if not callgraph_distance.exists() or callgraph_distance.stat().st_size == 0:
+            print(f"[!] WARNING: distance.bin produced no usable call-graph "
+                  f"distances (output empty or missing); see {log_p}",
+                  file=sys.stderr)
             with log_p.open("w") as f:
                 f.write(r.stdout.decode())
                 f.write(r.stderr.decode())
@@ -204,9 +207,21 @@ def calculating_distances(args):
         abort(args)
 
     print(f"({STEP}) Done computing distance for CFG")
-    merge_distance_files(
-            dot_files,
-            args.temporary_directory / "distance.cfg.txt")
+    dist_cfg = args.temporary_directory / "distance.cfg.txt"
+    merge_distance_files(dot_files, dist_cfg)
+
+    # KNOWN-ISSUES #18: an empty result must not pass silently with RC=0.
+    if not dist_cfg.exists() or dist_cfg.stat().st_size == 0:
+        print("[!] WARNING: the distance step produced zero usable entries "
+              "(distance.cfg.txt is empty). Check that BBtargets.txt / "
+              "BBnames.txt list valid <file>:<line> names and that "
+              "dot-files/ contains cfg.*.dot graphs.", file=sys.stderr)
+        sys.exit(1)
+
+    n_dist_files = len(list(dot_files.glob("*.distances.txt")))
+    n_entries = sum(1 for ln in dist_cfg.open() if ln.strip())
+    print(f"[+] distance summary: {n_entries} entry(ies) in "
+          f"distance.cfg.txt, merged from {n_dist_files} CFG distance file(s)")
     next_step(args)
 
 

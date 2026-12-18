@@ -72,6 +72,22 @@ endif
 LLVM_BINDIR    = $(shell $(LLVM_CONFIG) --bindir 2>/dev/null)
 LLVM_MAJOR_NUM = $(shell $(LLVM_CONFIG) --version 2>/dev/null | cut -d. -f1)
 
+# Toolchain-dependent stamp file: records the resolved toolchain and forces a
+# re-stamp of every instrument binary when ONLY the toolchain changes (no
+# source edit). Without it make sees up-to-date binaries, skips the rebuild,
+# and leaves stale -DAFL_PASS_LLVM_MAJOR stamps baked in. The recipe bumps the
+# timestamp only when the recorded config actually changed, so repeated builds
+# with the same TOOLCHAIN stay incremental.
+TOOLCHAIN_STAMP := .toolchain-$(if $(strip $(TOOLCHAIN)),$(strip $(TOOLCHAIN)),default).stamp
+
+.PHONY: .FORCE
+.FORCE:
+
+$(TOOLCHAIN_STAMP): .FORCE
+	@printf 'TOOLCHAIN=%s\nLLVM_CONFIG=%s\nCC=%s\nCXX=%s\nLLVM_MAJOR=%s\n' \
+	  '$(strip $(TOOLCHAIN))' '$(LLVM_CONFIG)' '$(CC)' '$(CXX)' '$(LLVM_MAJOR_NUM)' > $@.new
+	@if cmp -s $@.new $@ 2>/dev/null; then rm -f $@.new; else mv $@.new $@; fi
+
 # Stamp the LLVM major into the wrapper so it can refuse a cross-major load.
 CFLAGS += -DAFL_PASS_LLVM_MAJOR=$(LLVM_MAJOR_NUM)
 
@@ -106,23 +122,23 @@ test_deps:
 	@test -f ../afl/afl-showmap || ( echo "[-] Oops, can't find '../afl/afl-showmap'. Be sure to compile AFL++ first (make -C afl binary-only)."; exit 1 )
 	@echo "[+] All set and ready to build."
 
-aflgo-clang: aflgo-clang.c | test_deps
+aflgo-clang: aflgo-clang.c $(TOOLCHAIN_STAMP) | test_deps
 	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS)
 	ln -sf aflgo-clang    aflgo-clang++
 	ln -sf aflgo-clang    afl-clang-fast
 	ln -sf afl-clang-fast afl-clang-fast++
 
-aflgo-pass.so: aflgo-pass.so.cc | test_deps
+aflgo-pass.so: aflgo-pass.so.cc $(TOOLCHAIN_STAMP) | test_deps
 	$(CXX) $(CLANG_CFL) -shared $< -o $@ $(CLANG_LFL)
 
-aflgo-runtime.o: aflgo-runtime.o.c | test_deps
+aflgo-runtime.o: aflgo-runtime.o.c $(TOOLCHAIN_STAMP) | test_deps
 	$(CC) $(CFLAGS) -fPIC -c $< -o $@
 
-aflgo-runtime-32.o: aflgo-runtime.o.c | test_deps
+aflgo-runtime-32.o: aflgo-runtime.o.c $(TOOLCHAIN_STAMP) | test_deps
 	@printf "[*] Building 32-bit variant of aflgo runtime (-m32)... "
 	@$(CC) $(CFLAGS) -m32 -fPIC -c $< -o $@ 2>/dev/null; if [ "$$?" = "0" ]; then echo "success!"; else echo "failed (that's fine)"; fi
 
-aflgo-runtime-64.o: aflgo-runtime.o.c | test_deps
+aflgo-runtime-64.o: aflgo-runtime.o.c $(TOOLCHAIN_STAMP) | test_deps
 	@printf "[*] Building 64-bit variant of aflgo runtime (-m64)... "
 	@$(CC) $(CFLAGS) -m64 -fPIC -c $< -o $@ 2>/dev/null; if [ "$$?" = "0" ]; then echo "success!"; else echo "failed (that's fine)"; fi
 
@@ -145,3 +161,4 @@ all_done: test_build
 clean:
 	rm -f *.o *.so *~ a.out core core.[1-9][0-9]* test-instr .test-instr0 .test-instr1 
 	rm -f $(PROGS) aflgo-clang++ afl-clang-fast afl-clang-fast++
+	rm -f .toolchain-*.stamp*

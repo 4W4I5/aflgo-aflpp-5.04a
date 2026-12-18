@@ -1,7 +1,8 @@
 # Everything in this folder
 *
 */
-# but this file, those scripts and the smoke-test target
+# but this file, those scripts, the smoke-test target and docs
 !.gitignore
 !*.sh
 !*.c
+!*.md

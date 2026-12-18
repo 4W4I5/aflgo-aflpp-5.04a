@@ -443,6 +443,13 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
       if (skipped)
         WARNF("distance file: skipped %u malformed/blank line(s).", skipped);
 
+      /* KNOWN-ISSUES #18: a distance file that parses to zero usable
+         entries must not pass silently. */
+      if (bb_to_dis.empty())
+        WARNF("distance file yielded no usable <bb>,<distance> entries; the "
+              "instrumented binary will run without distance weighting "
+              "(expected line format: '<file>:<line>,<number>').");
+
       if (getenv("AFLGO_DEBUG"))
         errs() << "[aflgo-pass] distance mode: loaded " << bb_to_dis.size()
                << " entries from " << DistancePath << "\n";
@@ -548,6 +555,7 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
     std::map<BasicBlock *, std::string> BBNames;
 
     unsigned n_ftargets = 0;
+    unsigned n_bb_named = 0;
 
     for (auto &F : M) {
 
@@ -619,6 +627,7 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
           BBNames[&BB] = bb_name + ":";
 
           bbnames << BBNames[&BB] << "\n";
+          ++n_bb_named;
           has_BBs = true;
 
 #ifdef AFLGO_TRACING
@@ -661,6 +670,12 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
     append_text_locked(OutDir + "/BBcalls.txt", bbcalls.str());
     append_text_locked(OutDir + "/Fnames.txt", fnames.str());
     append_text_locked(OutDir + "/Ftargets.txt", ftargets.str());
+
+    if (n_bb_named == 0)
+      WARNF("No basic-block names were generated (missing source debug info?): "
+            "BBnames.txt will be empty and the distance step will have no "
+            "nodes to weight; compile with -g so <file>:<line> identifiers "
+            "can be resolved.");
 
     if (n_ftargets == 0)
       WARNF("No function matched the -targets entries: Ftargets.txt will be "

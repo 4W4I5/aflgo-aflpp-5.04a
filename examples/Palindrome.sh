@@ -1,4 +1,12 @@
 #!/bin/bash
+#
+# cb-multios example (Palindrome). Drives trailofbits/cb-multios' build.sh with
+# the AFLGo wrappers. Environment assumptions (see examples/README.md):
+#   - cb-multios gates on a 'python' binary with the xlsxwriter and Crypto
+#     modules; bypass with NO_PYTHON_I_KNOW_WHAT_I_AM_DOING_I_SWEAR=1.
+#   - Under WSL, sanitize PATH (exclude /mnt/c) so CMake does not pick up a
+#     Windows ninja with CRLF shebangs.
+#
 
 set -euo pipefail
 

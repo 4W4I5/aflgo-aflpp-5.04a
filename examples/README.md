@@ -1,0 +1,43 @@
+# AFLGo example scripts
+
+Each script is a self-contained recipe for one directed-fuzzing target: clone
+the upstream project at a pinned commit, extract basic-block targets into
+`BBtargets.txt`, build with the instrumented wrappers, compute distances with
+`distance/gen_distance_fast.py`, then run `afl/afl-fuzz`.
+
+## Common conventions (all scripts)
+
+- `AFLGO` must point at this repository root; the scripts reference
+  `$AFLGO/instrument/...`, `$AFLGO/distance/...` and `$AFLGO/afl/afl-fuzz`.
+- Compilation goes through `$AFLGO/instrument/aflgo-clang` / `aflgo-clang++`,
+  which call plain `clang`/`clang++` from PATH. In non-interactive shells that
+  may be a different LLVM major than the one `instrument/aflgo-pass.so` was
+  built against (a cross-major plugin crashes clang at load time). Export a
+  matched pair first, e.g.:
+
+      export AFL_CC=clang-23 AFL_CXX=clang++-23
+
+- Distance files are generated from the preprocessing build's
+  `BBnames.txt`/`BBcalls.txt` and passed back to the target build via
+  `-distance=$TMP_DIR/distance.cfg.txt`.
+- The remaining examples (giflib, jasper, libming, libxml2, lrzip, mjs,
+  objdump, cxxfilt) follow the same conventions against their own upstreams.
+
+## cb-multios examples: Palindrome.sh, LMS.sh, KTY_Pretty_Printer.sh
+
+These clone trailofbits/cb-multios and drive its own `build.sh`, which makes
+two environment assumptions worth knowing (see KNOWN-ISSUES.md #16b):
+
+1. **Python gate.** cb-multios requires a `python` binary (not necessarily
+   python3) that can `import xlsxwriter` and `import Crypto`
+   (pycrypto/pycryptodome); otherwise it aborts with "Please install required
+   python packages". Escape hatch: set the documented variable
+   `NO_PYTHON_I_KNOW_WHAT_I_AM_DOING_I_SWEAR` to skip the check entirely --
+   it is inherited by cb-multios' build.sh, e.g.:
+
+       NO_PYTHON_I_KNOW_WHAT_I_AM_DOING_I_SWEAR=1 ./Palindrome.sh
+
+2. **Ninja under WSL interop.** cb-multios prefers `ninja` as the CMake
+   generator when one is on PATH. A Windows ninja picked up from
+   `/mnt/c/...` often has CRLF shebangs (`bash\r`) and fails; sanitize PATH
+   (exclude `/mnt/c` entries) so CMake falls back to Make.
