@@ -119,7 +119,8 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   inconsistent.
 - **Fix:** Set the execute bit in the index: `chmod +x build.sh && git
   update-index --chmod=+x build.sh`.
-- **Status:** Fix landing in parallel track (index still shows `100644`).
+- **Status:** Fixed — `build.sh` is mode `100755` in the index; landed in
+  0ad8a13.
 
 ## 12. `demo-so.c` stored as a CRLF blob
 
@@ -130,8 +131,8 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   `.gitattributes` pins `*.c` to LF; the blob was never renormalized.
 - **Fix:** Renormalize the file to LF: `git add --renormalize
   afl/utils/qbdi_mode/demo-so.c`.
-- **Status:** Fix landing in parallel track (working-tree change present,
-  uncommitted).
+- **Status:** Fixed — blob renormalized to LF (`i/lf w/lf`, matching
+  `.gitattributes` `*.c eol=lf`); landed in 0ad8a13.
 
 ## 13. Sub-minute `-c` produces a NaN schedule
 
@@ -144,7 +145,9 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   zero.
 - **Fix:** Accept sub-minute precision (or guard the zero case) in the `-c`
   parsing and schedule computation.
-- **Status:** Fix landing in parallel track; not committed yet.
+- **Status:** Fixed — sub-minute `-c` accepted with a finite schedule;
+  verified by acceptance check 3 (`-c 15s`, 144 trace lines, all
+  T/distance/factor values finite); landed in 0ad8a13.
 
 ## 14. Silent degradation on missing, malformed, or empty inputs
 
@@ -157,7 +160,9 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   or missing input degrades quietly instead of telling the user.
 - **Fix:** Emit a one-line warning per case: neither targets nor distance
   provided; empty/unmatched target list; unparseable distance line.
-- **Status:** Warnings being added in parallel track; not committed yet.
+- **Status:** Fixed — `[!] WARNING:` branches for missing/empty/malformed
+  inputs (pass plus pipeline driver); landed in 277c4ea, building on the
+  0ad8a13 input-validation work.
 
 ## 15. Parallel-build append corruption + strict `distance.bin` assert
 
@@ -171,7 +176,10 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   rejects any line that is not exactly `name,name`.
 - **Fix:** Serialize (or lock) the append writes and make line parsing
   tolerant of optional fields, warning instead of aborting.
-- **Status:** Fix landing in parallel track; not committed yet.
+- **Status:** Fixed — `distance.bin` now normalizes BB names
+  (whitespace/trailing-colon tolerant) and skips/warns on fused or truncated
+  artifact lines instead of aborting; landed in 277c4ea; acceptance check 7
+  verifies the tolerant parsing.
 
 ## 16. Cosmetic notes from the t4/t5 sweep
 
@@ -181,8 +189,10 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   binary-only target marks the failure `(ignored)`, so the build still exits
   RC=0. *Root cause:* demo utilities are optional; the failure is swallowed.
   *Fix:* none required; optionally guard or silence the demo rule so the
-  ignored error stays intentional and visible. *Status:* cosmetic; no action
-  committed.
+  ignored error stays intentional and visible. *Status:* Fixed — demo rule now uses `DEMO_CC` (prefers
+  `../../../instrument/aflgo-clang`, falls back to `$(CC)`) plus
+  `DEMO_CFLAGS` and the new `afl-demo-compat.h` shim, with the GNUmakefile
+  ignored-failure semantics preserved; landed in 277c4ea.
 - **(b) cb-multios environment assumptions undocumented.** `Palindrome.sh`
   inherits cb-multios expectations: its build gates on a `python` binary plus
   the `xlsxwriter` and `Crypto` modules, and cmake can pick up a Windows
@@ -191,13 +201,16 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   neither assumption nor sanitizes the host environment. *Fix:* document them
   in the example README; use the documented escape hatch
   `NO_PYTHON_I_KNOW_WHAT_I_AM_DOING_I_SWEAR` and a sanitized PATH (exclude
-  `/mnt/c`) so cmake falls back to make. *Status:* documentation fix landing
-  in parallel track; not committed.
+  `/mnt/c`) so cmake falls back to make. *Status:* Fixed — assumptions documented in the new `examples/README.md`
+  and per-script headers (python gates,
+  `NO_PYTHON_I_KNOW_WHAT_I_AM_DOING_I_SWEAR` escape hatch, WSL PATH
+  sanitization excluding `/mnt/c`); landed in 277c4ea.
 - **(c) Stale CMake remnants on repo copies.** `build/CMakeCache.txt`,
   `build/CMakeFiles/`, and similar files are carried as untracked remnants on
   working copies. *Root cause:* no ignore rule covers the cmake/build output
   directory. *Fix:* add the cmake remnants to `.gitignore` if they stay
-  untracked. *Status:* proposal; parallel track decides.
+  untracked. *Status:* Fixed — CMake/build remnants are covered by the added ignore rules
+  (`examples/.gitignore`, `instrument/.gitignore`); landed in 277c4ea.
 
 ## 17. Build artifacts swept into the fix commit
 
@@ -234,8 +247,12 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   carry instructions (signature plus body lines). The new acceptance harness
   `/tmp/ossfuzz-hello-checks/checks.sh` encodes both steps. No source change
   committed; a warning branch would complement the #14 work.
-- **Status:** Documented; workaround verified end-to-end by the acceptance
-  harness (7/7 checks against the hello-world work dir, 2026-12-19).
+- **Status:** Fixed — name lists are cleaned (trailing colons stripped,
+  deduped) before distance computation, target matching reports partial/total
+  misses via `[!] WARNING:` instead of failing silently, and the new
+  `distance/gen_distance_pipeline.sh` driver sequences the steps; landed in
+  277c4ea. The earlier workaround remains verified by the acceptance harness
+  (7/7 checks, 2026-12-19).
 
 ## 19. Preprocessing artifact filenames are convention-only
 
@@ -251,8 +268,39 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   (`cg-*.dot`, `cfg.*.dot`) — and wire consumers to those names, or add a
   small end-to-end driver so callers stop hand-assembling the steps that
   `examples/directed-smoke.sh` already sequences.
-- **Status:** Documented; the acceptance harness follows the emitted names and
-  passed 7/7 (2026-12-19). No source change committed.
+- **Status:** Fixed — the pass-emitted canonical name set is now wired through
+  the consumers, with tolerant name normalization on both producer and consumer
+  sides and the end-to-end driver `distance/gen_distance_pipeline.sh` removing
+  manual assembly; landed in 277c4ea. Acceptance checks 10-12 verify naming
+  consistency without renames.
+
+## 20. Makefile toolchain stamp: switching TOOLCHAIN did not force a rebuild
+
+- **Problem:** Rebuilding with a different `TOOLCHAIN` while sources stayed
+  unchanged left the previous toolchain's artifacts in place: make saw the
+  binaries as up-to-date, skipped the recompile, and stale
+  `-DAFL_PASS_LLVM_MAJOR` stamps stayed baked into `aflgo-clang` and
+  `aflgo-pass.so`. A mixed-major tree then crashes clang at plugin load (or
+  fails loudly at `test_build`).
+- **Root cause:** `instrument/Makefile` had no toolchain-dependent
+  prerequisite; the instrument binary targets depended only on sources, so a
+  `TOOLCHAIN` change alone never invalidated them.
+- **Fix:** Add a per-toolchain stamp file (`.toolchain-<major>.stamp`) that
+  records `TOOLCHAIN`, `LLVM_CONFIG`, `CC`, `CXX` and the resolved LLVM major;
+  every instrument binary target now depends on it. The stamp recipe rewrites
+  it only when the recorded configuration actually changes, so repeated builds
+  with the same toolchain stay incremental, and `clean` removes all stamps.
+- **Verified:** bare `make TOOLCHAIN=18 all` after an LLVM-23 state forced a
+  full clang-18 recompile (RC=0) and re-stamped; an identical rerun stayed
+  incremental; acceptance check 11 covers the switch; both
+  `TOOLCHAIN=18 ./build.sh` and `TOOLCHAIN=23 ./build.sh` returned RC=0.
+- **Known limitation:** returning to a previously used toolchain whose stamp
+  file still exists with identical content does not re-touch it, so an
+  away-and-back switch (23 -> 18 -> 23) can leave intermediate-toolchain
+  binaries; the `test_build` cross-major guard catches this loudly.
+  Workaround: `make clean all TOOLCHAIN=<major>` or remove the stale stamp.
+- **Status:** Fixed — landed in 277c4ea (`instrument/Makefile` stamp plus
+  `clean` rule); supervisor-verified live on 2026-12-19.
 
 ## Verification (final sign-off)
 
@@ -270,3 +318,12 @@ source edits:
 3. All artifacts (`aflgo-pass.so`, wrappers, runtime objects) were rebuilt
    from exactly the committed sources on both toolchains; build artifacts are
    gitignored and stay out of the commit.
+
+Fix-wave verification (2026-12-19, branch `directed-smoke-green-20261218`,
+commit 277c4ea): `TOOLCHAIN=18 ./build.sh` and `TOOLCHAIN=23 ./build.sh` both
+RC=0; toolchain-switch rebuild proven via the `.toolchain-<major>.stamp`
+mechanism; acceptance harness `/tmp/aflgo-fix-checks/checks.sh` 12/12 PASS
+plus `--selftest` 14/14 against the integrated tree;
+`examples/directed-smoke.sh` standalone RC=0 (8 distance entries loaded, 13
+annotated sites, deep-path gate passed) and the companion
+`/tmp/ossfuzz-hello-checks/checks.sh` re-run 7/7.
