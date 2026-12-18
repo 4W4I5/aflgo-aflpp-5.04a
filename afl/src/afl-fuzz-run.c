@@ -521,14 +521,14 @@ u8 calibrate_case(afl_state_t *afl, struct queue_entry *q, u8 *use_mem,
 
 #ifdef AFLGO_IMPL
     /* AFLGo: backfill distance for queue entries that were added without a
-       recorded distance (e.g., resumed runs). Upstream called has_new_bits()
-       here, which also mutated the virgin map; tracking only reads the trace.
-       Entries already at distance 0 keep their value (< 0 means unknown). */
-    if (q->distance < 0) {
+       recorded distance (e.g., resumed runs). Matches the original 2.57b
+       hunk, which called has_new_bits() here; tracking only reads the trace
+       because AFL++ calls has_new_bits() itself right below for coverage. */
+    if (q->distance <= 0) {
 
       aflgo_track_distance(afl);
 
-      if (afl->cur_distance > 0) { q->distance = afl->cur_distance; }
+      q->distance = afl->cur_distance;
 
     }
 #endif

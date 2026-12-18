@@ -26,6 +26,12 @@ To build the instrumentation itself, type `make`. This will generate binaries
 called `aflgo-clang` and `aflgo-clang++` in current directory. For compatibility
 there are also `afl-clang-fast` (symlink to `aflgo-clang`) and `afl-clang-fast++`
 (symlink to `aflgo-clang++`).
+
+Set `CC` and `CXX` to a clang/clang++ pair of the same LLVM major version as
+your `llvm-config`. The root `build.sh` resolves such a pair for you. At fuzz
+compile time, aflgo-clang calls plain `clang` from PATH unless you export
+`AFL_CC` / `AFL_CXX`; that compiler must match the build-time LLVM version,
+or clang refuses to load `aflgo-pass.so`.
 Once this is done, you can instrument third-party code in a way similar to the standard
 operating mode of AFL, e.g.:
 ```bash

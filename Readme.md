@@ -249,6 +249,30 @@ clears `MAP_SIZE + 16` bytes before each run. The fuzzer computes
 `cur_distance = total / count` in `has_new_bits()`, stores it per queue entry,
 and applies the AFLGo power schedule in `calculate_score()`.
 
+# Known limitations
+
+- **Toolchain match**: aflgo-clang calls `clang` from PATH (or `AFL_CC` /
+  `AFL_CXX`). This compiler must have the same LLVM major version as the
+  `LLVM_CONFIG` used at build time. A mismatch makes clang refuse to load
+  the pass plugin with a version error. `build.sh` detects the mismatch and
+  prints the exports that fix it.
+- **Fast resume**: resumed queue entries keep neutral energy until the fuzzer
+  tracks them again, because per-entry distances are not stored on disk. New
+  discoveries after a resume get directed treatment immediately.
+- **Call graph scope**: the call graph covers direct calls between files
+  compiled with aflgo-clang. Calls through function pointers do not appear
+  in it, so distance to targets behind a function pointer relies on the
+  CFG-only path.
+- **Distance file freshness**: `distance.cfg.txt` matches one source
+  revision. Recompile the same revision only; changed line numbers shift
+  the basic-block names and silently drop stale entries.
+- **gen_distance_orig.sh** needs `opt -dot-callgraph`, which LLVM 17+
+  removed. It is kept for reference. Use `gen_distance_fast.py`.
+- **Optional backend modes**: `build.sh` builds the AFL++ core with
+  `NO_QEMU=1 NO_NYX=1 NO_UNICORN=1 NO_FRIDA=1`. These optional modes are
+  skipped, because AFLGo instruments targets with its own LLVM pass. Run
+  `make binary-only` in `afl/` by hand if you need them.
+
 # Integration into OSS-Fuzz
 
 The easiest way to use AFLGo is as patch testing tool in OSS-Fuzz. Here is our integration:

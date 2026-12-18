@@ -6,8 +6,9 @@
 # not need the Gold linker plugin or LTO save-temps: call graphs and CFGs
 # are emitted by the AFLGo instrumentation pass at compile time.
 #
-# Requirements: clang + llvm-config (LLVM >= 14, tested with 18 and 23),
-# Boost headers/libs for the distance calculator, cmake, make.
+# Requirements: a clang + llvm-config pair of the same LLVM major version
+# (14 through 23; tested with 18 and 23), Boost headers/libs for the
+# distance calculator, cmake, make.
 #
 set -euo pipefail
 
@@ -23,6 +24,9 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive # jump over "Configuring tzdata"
 export LC_ALL=C
+
+major_of_clang() { clang --version | sed -n "s/.*version \([0-9][0-9]*\).*/\1/p" | head -1; }
+major_of_llvmcfg() { "$1" --version | cut -d. -f1; }
 
 ######################################
 ### 1. Prerequisite packages       ###
@@ -42,35 +46,79 @@ $apt_get install -y \
 # needs nothing beyond what is installed above.
 
 ######################################
-### 2. LLVM / clang selection      ###
+### 2. Toolchain selection         ###
 ######################################
 
-# Point LLVM_CONFIG at a specific toolchain if you need one, for example:
-#   export LLVM_CONFIG=llvm-config-18
+# The pass plugin must link against the same LLVM major version as the
+# clang that aflgo-clang calls at compile time: plain "clang" from PATH,
+# or AFL_CC / AFL_CXX. Resolve a matching pair. Prefer the system clang
+# when its version equals llvm-config's; otherwise try versioned pairs,
+# newest first. Set LLVM_CONFIG (and optionally CC/CXX) to override.
+
 if [ -z "${LLVM_CONFIG:-}" ]; then
-  for candidate in llvm-config llvm-config-18 llvm-config-19 \
-                   llvm-config-20 llvm-config-21; do
-    if command -v "$candidate" >/dev/null 2>&1; then
-      LLVM_CONFIG="$candidate"
-      break
+
+  pick_pair() {
+    local v cv lv
+    if command -v clang >/dev/null 2>&1 && command -v llvm-config >/dev/null 2>&1; then
+      cv=$(major_of_clang)
+      lv=$(major_of_llvmcfg llvm-config)
+      if [ -n "$cv" ] && [ "$cv" = "$lv" ]; then
+        echo "clang clang++ llvm-config"
+        return 0
+      fi
     fi
-  done
+    for v in 23 22 21 20 19 18 17 16 15 14; do
+      if command -v "clang-$v" >/dev/null 2>&1 && command -v "llvm-config-$v" >/dev/null 2>&1; then
+        echo "clang-$v clang++-$v llvm-config-$v"
+        return 0
+      fi
+    done
+    return 1
+  }
+
+  if ! read -r CC_FOUND CXX_FOUND LLVM_CONFIG <<< "$(pick_pair)"; then
+    echo "[-] No usable clang/llvm-config pair found." >&2
+    echo "    Install clang and the LLVM dev tools (e.g. apt install clang llvm-dev)," >&2
+    echo "    or set LLVM_CONFIG, CC and CXX manually." >&2
+    exit 1
+  fi
+
+  export CC="$CC_FOUND" CXX="$CXX_FOUND" LLVM_CONFIG
+
+  # aflgo-clang calls plain "clang" from PATH at user compile time. Warn
+  # when that compiler differs from the one used for this build, and print
+  # the exports that fix it.
+  if command -v clang >/dev/null 2>&1; then
+    sys_major=$(major_of_clang)
+    build_major=$(major_of_llvmcfg "$LLVM_CONFIG")
+    if [ "$sys_major" != "$build_major" ]; then
+      echo "[!] WARNING: PATH clang is major $sys_major, but this build uses"
+      echo "    LLVM $build_major ($LLVM_CONFIG). At compile time set:"
+      echo "      export AFL_CC=\"$(command -v "$CC")\" AFL_CXX=\"$(command -v "$CXX")\""
+      echo "    or put the matching clang first in PATH."
+    fi
+  fi
+
+else
+  # User-supplied LLVM_CONFIG: keep an explicit CC/CXX, else default.
+  export CC="${CC:-clang}" CXX="${CXX:-clang++}"
+  if command -v clang >/dev/null 2>&1; then
+    sys_major=$(major_of_clang)
+    build_major=$(major_of_llvmcfg "$LLVM_CONFIG")
+    if [ -n "$sys_major" ] && [ "$sys_major" != "$build_major" ]; then
+      echo "[!] WARNING: PATH clang is major $sys_major, but LLVM_CONFIG is"
+      echo "    major $build_major. The pass may fail to load at compile time."
+      echo "    Fix this with AFL_CC/AFL_CXX exports or a matching PATH."
+    fi
+  fi
 fi
 
-if [ -z "${LLVM_CONFIG:-}" ] || ! command -v "$LLVM_CONFIG" >/dev/null 2>&1; then
-  echo "[-] llvm-config not found. Install clang+llvm, or set LLVM_CONFIG." >&2
+if ! command -v "$CC" >/dev/null 2>&1; then
+  echo "[-] Compiler '$CC' not found in PATH." >&2
   exit 1
 fi
 
-export LLVM_CONFIG
-
-echo "[+] Using $LLVM_CONFIG ($($LLVM_CONFIG --version))"
-
-# The aflgo-clang wrapper calls clang/clang++ from PATH (or AFL_CC/AFL_CXX).
-if ! command -v clang >/dev/null 2>&1; then
-  echo "[-] clang not found in PATH." >&2
-  exit 1
-fi
+echo "[+] Toolchain: $CC + $LLVM_CONFIG (LLVM $("$LLVM_CONFIG" --version))"
 
 ######################################
 ### 3. Build the AFL++ backend     ###
@@ -78,17 +126,19 @@ fi
 
 # binary-only builds afl-fuzz, afl-showmap, afl-tmin and friends with
 # -DAFLGO_IMPL=1 (patched into afl/GNUmakefile). Binaries land in afl/.
+# The NO_* flags skip the optional modes (QEMU, nyx, unicorn, frida):
+# AFLGo instruments targets with its own LLVM pass, so they are not needed
+# here. Skipping also keeps fresh-clone builds deterministic and offline:
+# without it, make re-clones multi-hundred-MB QEMU trees over the network.
+# Run `make binary-only` in afl/ by hand if you want those modes.
 pushd afl
 make clean >/dev/null 2>&1 || true
-make binary-only
+make binary-only NO_QEMU=1 NO_NYX=1 NO_UNICORN=1 NO_FRIDA=1
 popd
 
 ######################################
 ### 4. Build the AFLGo instrumenter ###
 ######################################
-
-export CC=${CC:-clang}
-export CXX=${CXX:-clang++}
 
 pushd instrument
 make clean all LLVM_CONFIG="$LLVM_CONFIG"
