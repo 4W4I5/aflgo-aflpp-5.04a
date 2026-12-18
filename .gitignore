@@ -1,0 +1,12 @@
+# Regeneratable build outputs and local artifacts (see KNOWN-ISSUES.md entry 17)
+/build/*
+!/build/example_inventory.json
+/build-llvm*/
+audit/*
+!audit/file-summary.tsv
+!audit/raw-tree-diff.patch
+
+# CMake and object remnants
+CMakeCache.txt
+CMakeFiles/
+*.o

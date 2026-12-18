@@ -1,1 +1,0 @@
-/usr/lib/llvm-18/bin/clang -O3 -DNDEBUG -Xlinker --dependency-file=CMakeFiles/aflgo-clang.dir/link.d "CMakeFiles/aflgo-clang.dir/instrument/aflgo-clang.c.o" -o aflgo-clang

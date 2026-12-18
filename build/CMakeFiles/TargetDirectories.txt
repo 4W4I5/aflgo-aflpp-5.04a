@@ -1,8 +1,0 @@
-/home/architect/aflgo/build/CMakeFiles/intrinsics_gen.dir
-/home/architect/aflgo/build/CMakeFiles/omp_gen.dir
-/home/architect/aflgo/build/CMakeFiles/acc_gen.dir
-/home/architect/aflgo/build/CMakeFiles/RISCVTargetParserTableGen.dir
-/home/architect/aflgo/build/CMakeFiles/aflgo-pass.dir
-/home/architect/aflgo/build/CMakeFiles/aflgo-clang.dir
-/home/architect/aflgo/build/CMakeFiles/edit_cache.dir
-/home/architect/aflgo/build/CMakeFiles/rebuild_cache.dir

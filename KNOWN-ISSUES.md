@@ -199,6 +199,21 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   directory. *Fix:* add the cmake remnants to `.gitignore` if they stay
   untracked. *Status:* proposal; parallel track decides.
 
+## 17. Build artifacts swept into the fix commit
+
+- **Problem:** The test-phase fix commit was created with `git add -A` while the
+  repo had no root `.gitignore`. It pulled ~20 MB of regeneratable build output
+  into version control: CMake trees for both toolchains (240 remnant files) and
+  audit evidence directories.
+- **Root cause:** No repository-level ignore policy, so `git add -A` staged every
+  file present in the worktree.
+- **Fix:** Added a root `.gitignore` (per-toolchain build directories with an
+  exception for the curated `build/example_inventory.json`, `/audit/`, CMake
+  remnants, objects), untracked regeneratable build output from the index while
+  keeping curated files, and committed the cleanup as an additive follow-up —
+  history stays append-only since nothing was pushed at that point.
+- **Status:** Fixed.
+
 ## Verification (final sign-off)
 
 All items below were verified with real captured command output after the last

@@ -1,1 +1,0 @@
-/usr/lib/llvm-23/bin/clang++ -fPIC -O3 -DNDEBUG -Xlinker --dependency-file=CMakeFiles/aflgo-pass.dir/link.d -shared  -o aflgo-pass.so "CMakeFiles/aflgo-pass.dir/instrument/aflgo-pass.so.cc.o"
