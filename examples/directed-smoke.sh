@@ -40,8 +40,16 @@ printf 'XYZW' > in/seedw
 say "2. Preprocessing build (call graph + CFG extraction)"
 ADDITIONAL="-targets=$WORK/temp/BBtargets.txt -outdir=$WORK/temp"
 # shellcheck disable=SC2086
-"$AFLGO/instrument/aflgo-clang" $ADDITIONAL -g -O1 smoke-target.c -o smoke-pre \
-  || fail "preprocessing build failed"
+if ! "$AFLGO/instrument/aflgo-clang" $ADDITIONAL -g -O1 smoke-target.c -o smoke-pre \
+      >build-pre.log 2>&1; then
+  cat build-pre.log
+  if grep -q "Wrong API version" build-pre.log; then
+    echo "[-] Hint: aflgo-pass.so was built against a different LLVM major than" >&2
+    echo "    the clang in PATH (aflgo-clang calls plain 'clang'). Rebuild it:" >&2
+    echo "      make -C instrument clean all LLVM_CONFIG=llvm-config-<major>" >&2
+  fi
+  fail "preprocessing build failed"
+fi
 
 test -s temp/BBnames.txt  || fail "BBnames.txt missing or empty"
 test -s temp/Ftargets.txt || fail "Ftargets.txt missing (target function not found?)"
@@ -61,6 +69,7 @@ fi
 
 say "4. Distance computation"
 "$AFLGO/distance/gen_distance_fast.py" "$WORK/temp" || fail "gen_distance_fast.py failed (see temp/step*.log)"
+test -s temp/callgraph.distance.txt || fail "callgraph.distance.txt missing (distance.bin did not process the call graph)"
 test -s temp/distance.cfg.txt || fail "distance.cfg.txt is empty"
 echo "[+] distance.cfg.txt (first lines):"
 head -5 temp/distance.cfg.txt
@@ -68,8 +77,27 @@ grep -Eq ',0(\.0+)?$' temp/distance.cfg.txt \
   || fail "no distance-0 entry: the target BB was not injected (label format mismatch?)"
 
 say "5. Final distance-instrumented build"
-"$AFLGO/instrument/aflgo-clang" -g -O1 "-distance=$WORK/temp/distance.cfg.txt" \
-  smoke-target.c -o smoke-final || fail "final instrumented build failed"
+# AFLGO_DEBUG=1 makes the pass log every distance entry it loads and every
+# per-BB weight it bakes into the binary: compile-time evidence that the
+# distance file is consumed and the instrumentation is target-weighted.
+AFLGO_DEBUG=1 "$AFLGO/instrument/aflgo-clang" -g -O1 "-distance=$WORK/temp/distance.cfg.txt" \
+  smoke-target.c -o smoke-final >build-final.log 2>&1 \
+  || { cat build-final.log; fail "final instrumented build failed"; }
+
+grep -q "distance mode: loaded" build-final.log \
+  || fail "pass did not report loading the distance file (AFLGO_DISTANCE_FILE plumbing broken?)"
+grep -Eq "BB .* -> distance 0$" build-final.log \
+  || fail "no distance-0 annotation: the target BB was not weighted"
+grep -Eq "BB .* -> distance [1-9][0-9]*$" build-final.log \
+  || fail "no non-zero distance annotations: weighting not applied to approach path"
+ANNOTATED=$(sed -n 's/.*distance-annotated \([0-9]\+\).*/\1/p' build-final.log | head -1)
+if [ -z "$ANNOTATED" ] || [ "$ANNOTATED" -eq 0 ]; then
+  cat build-final.log
+  fail "pass instrumented no distance-annotated basic blocks"
+fi
+echo "[+] distance-weighted instrumentation (evidence from build-final.log):"
+grep "\[aflgo-pass\]" build-final.log | sed 's/^/    /' | head -14
+
 ./smoke-final in/seed4 || fail "instrumented binary does not run standalone"
 
 say "6. Short directed fuzzing run (${FUZZ_SECS}s)"
@@ -124,8 +152,16 @@ else
 fi
 
 say "7. Result"
-echo "[+] PASS: full pipeline works on the AFL++ backend"
-echo "    queue entries: $QUEUED (dir: ${QDIR:-none})"
-echo "    gate-passing input found: $([ "$GATE_OK" = "1" ] && echo yes || echo no)"
-echo "    work dir:      $WORK"
+CG_DOTS=$(ls temp/dot-files/cg-*.dot 2>/dev/null | wc -l)
+CFG_DOTS=$(ls temp/dot-files/cfg.*.dot 2>/dev/null | wc -l)
+DIST_ENTRIES=$(wc -l < temp/distance.cfg.txt)
+TRACE_LINES=$(grep -c "\[AFLGO t=" fuzz-stderr.log)
+echo "[+] PASS: full directed pipeline works on the AFL++ backend"
+echo "    artifacts in $WORK:"
+echo "      graphs      : temp/dot-files/ (cg-*.dot x$CG_DOTS, cfg.*.dot x$CFG_DOTS, BBnames/Ftargets lists)"
+echo "      distances   : temp/distance.cfg.txt ($DIST_ENTRIES BB entries, target distance 0 present;"
+echo "                    computed by distance/distance_calculator/distance.bin via gen_distance_fast.py)"
+echo "      instrumented: smoke-final ($ANNOTATED distance-annotated sites; evidence in build-final.log)"
+echo "      fuzzing     : ${QDIR:-no queue dir} with $QUEUED entries; gate-passing input: $([ "$GATE_OK" = "1" ] && echo yes || echo no)"
+echo "      tracing     : $TRACE_LINES AFLGO_DEBUG '[AFLGO t=' distance lines in fuzz-stderr.log"
 exit 0

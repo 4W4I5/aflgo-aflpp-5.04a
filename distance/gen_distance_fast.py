@@ -268,6 +268,16 @@ def main():
             print(f"[!] Missing {required} in {args.temporary_directory}",
                   file=sys.stderr)
 
+    calc = DIST_PY if args.python_only else DIST_BIN
+    if not calc.exists():
+        parser.error(
+            f"Distance calculator not found: {calc}. "
+            + ("Build it with 'cmake . && cmake --build .' in "
+               "distance/distance_calculator (needs Boost)."
+               if not args.python_only else
+               "Install networkx and pydot, or build distance.bin instead."))
+    print(f"[*] Distance calculator: {calc}")
+
     STEP = get_resume(args)
     if not STEP:
         construct_callgraph(args)

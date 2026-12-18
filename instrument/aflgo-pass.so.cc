@@ -298,6 +298,10 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
       }
       cf.close();
 
+      if (getenv("AFLGO_DEBUG"))
+        errs() << "[aflgo-pass] distance mode: loaded " << bb_to_dis.size()
+               << " entries from " << DistancePath << "\n";
+
       is_aflgo = true;
 
     } else {
@@ -356,6 +360,13 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
   /* Instrument all the things! */
 
   int inst_blocks = 0;
+
+  /* AFLGO_DEBUG=1 logging for distance mode: proves the distance file was
+     consumed and shows the per-BB weights baked into the binary. Used by
+     examples/directed-smoke.sh as target-directed evidence. */
+  const bool dist_debug = getenv("AFLGO_DEBUG") != nullptr;
+  unsigned annotated_blocks = 0;
+  int min_dist = 0, max_dist = 0;
 
   if (is_aflgo_preprocessing) {
 
@@ -517,10 +528,10 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
       for (auto &BB : F) {
 
         distance = -1;
+        std::string bb_name;
 
         if (is_aflgo) {
 
-          std::string bb_name;
           for (auto &I : BB) {
             std::string filename;
             unsigned line;
@@ -631,12 +642,32 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
                           IRB.CreateBitCast(MapCntPtr, LargestType->getPointerTo()))
               ->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
 
+          if (dist_debug) {
+            errs() << "[aflgo-pass] BB " << bb_name << " -> distance "
+                   << distance << "\n";
+            if (!annotated_blocks)
+              min_dist = max_dist = distance;
+            else {
+              if (distance < min_dist) min_dist = distance;
+              if (distance > max_dist) max_dist = distance;
+            }
+            annotated_blocks++;
+          }
+
         }
 
         inst_blocks++;
 
       }
     }
+  }
+
+  if (is_aflgo && dist_debug) {
+    errs() << "[aflgo-pass] module summary: instrumented " << inst_blocks
+           << " BBs, distance-annotated " << annotated_blocks;
+    if (annotated_blocks)
+      errs() << " (min " << min_dist << ", max " << max_dist << ")";
+    errs() << "\n";
   }
 
   /* Say something nice. */
