@@ -1,0 +1,74 @@
+# FEATURES-COMPARISON — this port vs upstream AFLGo
+
+Date: 2026-12-18. Compared:
+- **Upstream:** https://github.com/aflgo/aflgo (default branch `master`; frozen on the
+  AFL 2.57b / LLVM 11 era; last commits are PR #137 and an Ubuntu 20.04 LLVM 11 fix).
+- **This port:** `/home/architect/aflgo`, branch `directed-smoke-green-20261218`, HEAD `c26ffe4`.
+
+## Currency check (evidence gathered 2026-12-18)
+
+| Layer | Upstream AFLGo | This port | Verdict |
+|---|---|---|---|
+| Fuzzer base | `afl-2.57b/`, frozen (~2019 era) | Vendored AFL++ v5.03c under `afl/` (tag `dbaf119`) | **Current.** GitHub API `releases/latest` = v5.03c, published 2026-09-02. Note: post-tag fixes on the AFL++ `stable` branch are not vendored (snapshot trade-off). |
+| Compiler / LLVM | LLVM 11.0.0 built from source + Gold-plugin steps | System LLVM via `TOOLCHAIN=<major>` selector; built and tested on 18.1.3 and 23.1.x | **Current.** releases.llvm.org lists major 23 as current (23.1.4, 20 Oct 2026); no LLVM 24 release exists yet. Majors 19–22 are untested but covered by design (`__has_include` header gates). |
+| Pass API | LLVM 11-era Gold plugin pass | Modern PassManager + `PassInfoMixin` pass plugin, typed GEPs | **Modernized.** |
+
+## Feature comparison
+
+| # | Area | Upstream AFLGo | This port | Status |
+|---|---|---|---|---|
+| 1 | Core concept | Target-directed greybox fuzzing from `file:line` targets | Same concept and workflow | Preserved |
+| 2 | Base fuzzer | `afl-2.57b/` | Vendored AFL++ v5.03c under `afl/`, provenance recorded | Replaced (modernized) |
+| 3 | Directed instrumentation | `-targets=`, `-distance=` flags; BB-level distances; knobs `AFLGO_INST_RATIO`, `AFLGO_SELECTIVE` (in `instrument/aflgo-pass.so.cc`) | Same flags and knobs preserved; new env channel `AFLGO_TARGETS_FILE` / `AFLGO_DISTANCE_FILE` / `AFLGO_OUTDIR` plus `AFLGO_DEBUG` trace logging | Preserved + extended |
+| 4 | Cooling schedule | `afl-fuzz -z exp` (annealing power schedule) | `-z schedule` exposed in vendored `afl-fuzz --help` ("temperature-based power schedules") | Preserved |
+| 5 | Time-to-exploitation | `afl-fuzz -c 45m` | `-c min` exposed in `--help` ("time from start when the schedule enters exploitation"); functional check runs under test item t3 | Preserved (validation in progress) |
+| 6 | Distance computation | `distance_calculator` (cmake), `gen_distance_orig.sh`, `gen_distance_fast.py` | All four toolkit files kept (`add_edges.py` also present); fast calculator rewritten for the port; CG/CFG DOT output now emitted inside the pass | Preserved / modernized |
+| 7 | SHM accumulators | total-distance + hit-count shared-memory slots | Same layout, documented at `AFLGO_SHM_EXTRA` in `afl/include/config.h` (count at MAP_SIZE+8 on x86_64, +4 on 32-bit) | Preserved / documented |
+| 8 | Toolchain handling | Manual `export CC/CCXX/LLVM_CONFIG`; LLVM 11 from source | `TOOLCHAIN=<major>` selector, runtime ABI guard with stamped wrapper (`AFL_PASS_LLVM_MAJOR`), `build.sh` auto-detect | New / hardened (audit F1–F4 addressed) |
+| 9 | Build workflow | `sudo ./build.sh` installing LLVM 11 from source | `build.sh` works with system LLVM 18–23; `instrument/Makefile` adds a digits-only stamp gate in `test_deps` | Modernized |
+| 10 | Examples | libxml2, Binutils, jasper, lrzip, libming, DARPA CGC scripts (no dependency steps) | All 14 examples migrated to AFL++ flag style; `examples/directed-smoke.sh` e2e harness with assertions | Preserved / migrated |
+| 11 | Testing and docs | Manual workflow, no automated tests | `llvm18-audit.md`, `KNOWN-ISSUES.md` (16 entries), smoke script asserts distance annotations, queue growth, gate-passing input | New |
+| 12 | Line endings | None pinned | `.gitattributes` pins LF for sh/py/c/h/cc/pl/Makefile sources | New |
+
+## Verified evidence (this port, 2026-12-18)
+
+1. Builds: RC=0 on LLVM 18 and LLVM 23 with zero compiler warnings
+   (`/tmp/final-build18.log`, `/tmp/final-build23.log`).
+2. Directed smoke green on both toolchains: distance mode loaded 8 entries,
+   13 annotated sites, queue grew to 7, gate-passing input confirmed
+   (`/tmp/final-smoke18.log`, `/tmp/final-smoke23.log`).
+3. Clean-room reproduction from a fresh copy (`/tmp/aflgo-cleanroom`):
+   same verdicts on both toolchains (`/tmp/cr-*.log`).
+4. Test phase complete (t1-t5, 2026-12-18). Each phase ran on a fresh copy of
+   HEAD `c26ffe4`; the live repo was not touched.
+   - **t1/t2 - fresh-clone build + e2e smoke:** a clean clone at
+     `/tmp/aflgo-test-clone` builds RC=0 on LLVM 18 (`/tmp/build-llvm18.log`)
+     and LLVM 23 (`/tmp/build-llvm23.log`). `examples/directed-smoke.sh` is
+     green on both toolchains (`/tmp/smoke-llvm18.log`,
+     `/tmp/smoke-llvm23.log`): distance mode loads 8 entries, 13 annotated
+     sites, queue grows to 7, gate-passing input confirmed. The run needed one
+     fix: `build.sh` ships without the execute bit (KNOWN-ISSUES #11).
+   - **t3 - features under real fuzzing:** all five preserved features work on
+     LLVM 23. The live SHM trace shows `[AFLGO] distance improved to
+     1040.0000`. Standalone `distance.bin` writes `cg-dist.txt` with `main,2`
+     and `secret_sink,1`. `gen_distance_fast.py` works in both default and `-p`
+     (python-only) modes, RC=0 each. `-z` and `-c` are honored. One bug found:
+     a sub-minute `-c` collapses to 0 minutes and NaN scores result
+     (KNOWN-ISSUES #13; fix landing in parallel track).
+   - **t4 - examples sweep (5 of 14):** `mjs-issues-78` clean: queue=450 in
+     `fuzzer_stats`, 10,889+ AFLGO trace lines. `lrzip-CVE-2018-11496` green:
+     `[AFLGO] distance improved to 6152.0000`, queue grows 1->2 (slow coverage
+     growth is the `-t` time box, not a defect). `giflib-bugs-74` clean:
+     queue=90, 369 trace lines. Two examples hit environment issues, not core
+     defects: `Palindrome` is blocked by cb-multios assumptions (a `python`
+     binary plus a Windows-ninja CRLF shebang on the WSL PATH; escape hatch
+     `NO_PYTHON_I_KNOW_WHAT_I_AM_DOING_I_SWEAR`, KNOWN-ISSUES #16), and
+     `libxml2-ef709ce2` is partial: parallel `make -j` append corruption
+     crashed `distance.bin`'s strict assert (KNOWN-ISSUES #15; fix landing in
+     parallel track).
+   - **t5 - edge/negative paths:** the toolchain-mismatch guard passes with an
+     exact actionable message (`aflgo-pass.so targets LLVM 23, but 'clang-18'
+     reports LLVM 18 ...`). Malformed distance input is handled gracefully but
+     silently. Missing env inputs and empty/nonexistent targets degrade
+     silently; warning output is being added in the parallel track
+     (KNOWN-ISSUES #14).

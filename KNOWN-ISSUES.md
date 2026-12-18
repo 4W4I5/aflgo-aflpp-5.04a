@@ -109,6 +109,96 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
 - **Fix:** Staged `llvm18-audit.md` alongside this integration commit.
 - **Status:** Fixed.
 
+## 11. `build.sh` missing the execute bit
+
+- **Problem:** A fresh clone cannot run `./build.sh`: exit 126,
+  `bash: line 1: ./build.sh: Permission denied`. Found during the t1
+  fresh-clone test.
+- **Root cause:** `build.sh` is committed as mode `100644`. All
+  `examples/*.sh` scripts are `100755`, so only the root build script is
+  inconsistent.
+- **Fix:** Set the execute bit in the index: `chmod +x build.sh && git
+  update-index --chmod=+x build.sh`.
+- **Status:** Fix landing in parallel track (index still shows `100644`).
+
+## 12. `demo-so.c` stored as a CRLF blob
+
+- **Problem:** A fresh clone reports a spurious diff on
+  `afl/utils/qbdi_mode/demo-so.c`; git warns "CRLF will be replaced by LF the
+  next time Git touches it". The diff is line endings only.
+- **Root cause:** The file was committed with CRLF endings while
+  `.gitattributes` pins `*.c` to LF; the blob was never renormalized.
+- **Fix:** Renormalize the file to LF: `git add --renormalize
+  afl/utils/qbdi_mode/demo-so.c`.
+- **Status:** Fix landing in parallel track (working-tree change present,
+  uncommitted).
+
+## 13. Sub-minute `-c` produces a NaN schedule
+
+- **Problem:** `afl-fuzz -c 30s` (any value below one minute) reports
+  "time-to-exploitation 0 minute(s)" and per-seed scoring goes NaN:
+  `[AFLGO t=0s] seed=0 distance=1056.0000 T=-nan factor=-nan score=0.0`
+  (seen with `-c 15s` under `AFLGO_DEBUG=1`).
+- **Root cause:** The exploitation time is truncated to whole minutes, so a
+  sub-minute `-c` collapses to 0 and the cooling-schedule math divides by
+  zero.
+- **Fix:** Accept sub-minute precision (or guard the zero case) in the `-c`
+  parsing and schedule computation.
+- **Status:** Fix landing in parallel track; not committed yet.
+
+## 14. Silent degradation on missing, malformed, or empty inputs
+
+- **Problem:** Three t5 negative cases all return RC=0 but give no feedback:
+  (a) no `-targets`/`-distance` at all -> generic instrumentation with no
+  directed artifacts; (b) targets that point nowhere -> empty `Ftargets.txt`,
+  same silent fallback; (c) malformed distance lines (no comma) -> silently
+  folded into distance 0 via `atof`.
+- **Root cause:** The input-validation path has no warning branch; every bad
+  or missing input degrades quietly instead of telling the user.
+- **Fix:** Emit a one-line warning per case: neither targets nor distance
+  provided; empty/unmatched target list; unparseable distance line.
+- **Status:** Warnings being added in parallel track; not committed yet.
+
+## 15. Parallel-build append corruption + strict `distance.bin` assert
+
+- **Problem:** In the t4 libxml2 sweep, `make -j4` corrupted the pass's
+  append-mode artifacts: fused lines (`xmlBufGetInputBasedebugXML.c:1354`),
+  empty first lines, missing fields (8 malformed of 72,631 `BBcalls.txt`
+  lines). `distance.bin` then aborted on its strict `assert(splits.size()==2)`
+  at the distance step.
+- **Root cause:** Concurrent parallel-make jobs append to shared
+  `BBcalls.txt`/`BBnames.txt` without serialization, and the calculator
+  rejects any line that is not exactly `name,name`.
+- **Fix:** Serialize (or lock) the append writes and make line parsing
+  tolerant of optional fields, warning instead of aborting.
+- **Status:** Fix landing in parallel track; not committed yet.
+
+## 16. Cosmetic notes from the t4/t5 sweep
+
+- **(a) Demo target error ignored by design.** The `argv_fuzz_persistent_demo`
+  rule fails with `Error 127` (command not found: it calls `../../afl-cc`,
+  which is not resolvable in that sub-make context), and GNUmakefile's
+  binary-only target marks the failure `(ignored)`, so the build still exits
+  RC=0. *Root cause:* demo utilities are optional; the failure is swallowed.
+  *Fix:* none required; optionally guard or silence the demo rule so the
+  ignored error stays intentional and visible. *Status:* cosmetic; no action
+  committed.
+- **(b) cb-multios environment assumptions undocumented.** `Palindrome.sh`
+  inherits cb-multios expectations: its build gates on a `python` binary plus
+  the `xlsxwriter` and `Crypto` modules, and cmake can pick up a Windows
+  `ninja` from `/mnt/c/.../depot_tools` whose shebang has CRLF endings
+  (`bash\r`) under WSL interop. *Root cause:* the example script documents
+  neither assumption nor sanitizes the host environment. *Fix:* document them
+  in the example README; use the documented escape hatch
+  `NO_PYTHON_I_KNOW_WHAT_I_AM_DOING_I_SWEAR` and a sanitized PATH (exclude
+  `/mnt/c`) so cmake falls back to make. *Status:* documentation fix landing
+  in parallel track; not committed.
+- **(c) Stale CMake remnants on repo copies.** `build/CMakeCache.txt`,
+  `build/CMakeFiles/`, and similar files are carried as untracked remnants on
+  working copies. *Root cause:* no ignore rule covers the cmake/build output
+  directory. *Fix:* add the cmake remnants to `.gitignore` if they stay
+  untracked. *Status:* proposal; parallel track decides.
+
 ## Verification (final sign-off)
 
 All items below were verified with real captured command output after the last

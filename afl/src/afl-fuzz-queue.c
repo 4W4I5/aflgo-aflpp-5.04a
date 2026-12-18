@@ -1999,7 +1999,7 @@ u32 calculate_score(afl_state_t *afl, struct queue_entry *q) {
     u64 cur_ms = get_cur_time();
     u64 t = (cur_ms - afl->start_time) / 1000;
 
-    double progress_to_tx = ((double) t) / ((double) afl->t_x * 60.0);
+    double progress_to_tx = ((double) t) / (afl->t_x * 60.0);
 
     double T;
 

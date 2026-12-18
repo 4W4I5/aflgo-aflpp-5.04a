@@ -54,7 +54,7 @@ void afl_state_init(afl_state_t *afl, uint32_t map_size) {
   afl->schedule = EXPLORE;              /* Power schedule (default: EXPLORE)*/
 #if AFLGO_IMPL
   afl->cooling_schedule = SAN_EXP;      /* Directed: default cooling (-z)   */
-  afl->t_x = 10;                        /* Directed: time-to-exploitation   */
+  afl->t_x = 10.0;                      /* Directed: time-to-exploitation   */
   afl->cur_distance = -1.0;             /* Directed: unknown until tracked  */
   afl->max_distance = -1.0;
   afl->min_distance = -1.0;

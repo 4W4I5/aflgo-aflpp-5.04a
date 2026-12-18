@@ -974,25 +974,39 @@ void afl_parse_commandline(afl_state_t *afl, int argc, char **argv) {
 
       case 'c': { /* AFLGo: time-to-exploitation for the cooling schedule.
                      Upstream AFL++ accepted the CmpLog binary here; that use
-                     moved to -k in this fork. */
+                     moved to -k in this fork. Values may carry an s/m/h/d
+                     suffix and a fractional part (e.g. "15s", "0.5h"); they
+                     are converted to minutes and stored as a double so that
+                     sub-minute schedules do not truncate to zero. */
 
         u8 suffix = 'm';
 
-        if (sscanf(optarg, "%u%c", &afl->t_x, &suffix) < 1 ||
+        double val;
+
+        if (sscanf(optarg, "%lf%c", &val, &suffix) < 1 ||
             optarg[0] == '-')
 
           FATAL("Bad syntax used for -c");
 
         switch (suffix) {
 
-          case 's': afl->t_x /= 60; break;
+          case 's': val /= 60.0; break;
           case 'm': break;
-          case 'h': afl->t_x *= 60; break;
-          case 'd': afl->t_x *= 60 * 24; break;
+          case 'h': val *= 60.0; break;
+          case 'd': val *= 60 * 24.0; break;
 
           default: FATAL("Unsupported suffix or bad syntax for -c");
 
         }
+
+        if (!(val > 0))
+
+          FATAL("-c value must be positive (e.g. 15s, 30m, 2h, 1d)");
+
+        /* Clamp to a sane minimum so tiny values still produce a usable
+           cooling schedule instead of a degenerate one. */
+
+        afl->t_x = val < 0.1 ? 0.1 : val;
 
         break;
 
@@ -1834,14 +1848,29 @@ void afl_parse_commandline(afl_state_t *afl, int argc, char **argv) {
 
   SAYF(cCYA "aflgo (yeah!) " cBRI VERSION cRST " on the AFL++ backend\n");
 
-  OKF("Directed mode: " cBRI "%s" cRST
-      " cooling schedule, time-to-exploitation " cBRI "%u minute(s)" cRST
-      " (set with -z / -c)",
-      afl->cooling_schedule == SAN_EXP  ? "exp"  :
-      afl->cooling_schedule == SAN_LOG  ? "log"  :
-      afl->cooling_schedule == SAN_LIN  ? "lin"  :
-      afl->cooling_schedule == SAN_QUAD ? "quad" : "???",
-      afl->t_x);
+  /* Show the time-to-exploitation in the most natural unit: t_x is kept in
+     minutes as a double, so "-c 15s" must not read "0 minute(s)". */
+
+  {
+
+    double t_b = afl->t_x;
+    const char *t_unit;
+
+    if (t_b >= 1440) { t_b /= 1440.0; t_unit = "day(s)"; }
+    else if (t_b >= 60) { t_b /= 60.0; t_unit = "hour(s)"; }
+    else if (t_b < 1) { t_b *= 60.0; t_unit = "second(s)"; }
+    else t_unit = "minute(s)";
+
+    OKF("Directed mode: " cBRI "%s" cRST
+        " cooling schedule, time-to-exploitation " cBRI "%g %s" cRST
+        " (set with -z / -c)",
+        afl->cooling_schedule == SAN_EXP  ? "exp"  :
+        afl->cooling_schedule == SAN_LOG  ? "log"  :
+        afl->cooling_schedule == SAN_LIN  ? "lin"  :
+        afl->cooling_schedule == SAN_QUAD ? "quad" : "???",
+        t_b, t_unit);
+
+  }
 
 #endif
 

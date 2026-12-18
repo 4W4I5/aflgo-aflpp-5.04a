@@ -34,6 +34,10 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <sys/file.h>
+
+#include <cerrno>
+#include <cstring>
 
 #include "llvm/Config/llvm-config.h" /* LLVM_VERSION_MAJOR gates below */
 #include "llvm/ADT/Statistic.h"
@@ -110,6 +114,45 @@ cl::opt<std::string> OutDirectory(
     cl::value_desc("outdir"));
 
 namespace {
+
+/* Append text to a file under an exclusive lock so that parallel builds
+   (make -j, one clang process per translation unit) appending to the same
+   artifact lists cannot interleave partial lines. Falls back to plain
+   O_APPEND writes where flock is unavailable. */
+static void append_text_locked(const std::string &path,
+                               const std::string &data) {
+
+  /* Opens (and creates) the file even when data is empty, mirroring the
+     previous always-create ofstream behavior. */
+  int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+
+  if (fd < 0) {
+    WARNF("Could not open %s for appending: %s", path.c_str(),
+          strerror(errno));
+    return;
+  }
+
+#if defined(__linux__) || defined(__APPLE__)
+  ::flock(fd, LOCK_EX);
+#endif
+
+  size_t off = 0;
+
+  while (off < data.size()) {
+    ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+    if (n <= 0) {
+      WARNF("Error appending to %s: %s", path.c_str(), strerror(errno));
+      break;
+    }
+    off += static_cast<size_t>(n);
+  }
+
+#if defined(__linux__) || defined(__APPLE__)
+  ::flock(fd, LOCK_UN);
+#endif
+
+  ::close(fd);
+}
 
 /* Modern debug-info API: DILocation comes straight from the instruction. */
 static void getDebugLoc(const Instruction *I, std::string &Filename,
@@ -303,10 +346,46 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
     }
 
     std::ifstream targetsfile(TargetsPath);
+
+    if (!targetsfile) {
+      FATAL("Unable to find %s.", TargetsPath.c_str());
+      return PreservedAnalyses::all();
+    }
+
     std::string line;
-    while (std::getline(targetsfile, line))
+    unsigned blank = 0;
+
+    while (std::getline(targetsfile, line)) {
+
+      /* Tolerate CRLF endings and stray whitespace. */
+      std::size_t end = line.find_last_not_of(" \t\r\n");
+
+      if (end == std::string::npos) {
+        ++blank;
+        continue;
+      }
+
+      line = line.substr(0, end + 1);
+
+      if (line.find(':') == std::string::npos) {
+        WARNF("targets file: skipping unparseable line \"%s\" "
+              "(expected <file>:<line>)",
+              line.c_str());
+        continue;
+      }
+
       targets.push_back(line);
+
+    }
+
     targetsfile.close();
+
+    if (blank)
+      WARNF("targets file: skipped %u blank line(s).", blank);
+
+    if (targets.empty())
+      WARNF("targets file yielded no usable lines; Ftargets.txt will be "
+            "empty.");
 
     is_aflgo_preprocessing = true;
 
@@ -316,17 +395,53 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
     if (cf.is_open()) {
 
       std::string line;
+      unsigned skipped = 0;
+
       while (getline(cf, line)) {
 
+        /* Tolerate CRLF endings and stray whitespace. */
+        std::size_t end = line.find_last_not_of(" \t\r\n");
+
+        if (end == std::string::npos) {
+          ++skipped;
+          continue;
+        }
+
+        line = line.substr(0, end + 1);
+
         std::size_t pos = line.find(",");
+
+        if (pos == std::string::npos || pos == 0 ||
+            pos + 1 >= line.size()) {
+          WARNF("distance file: skipping malformed line \"%s\" "
+                "(expected <bb>,<distance>)",
+                line.c_str());
+          ++skipped;
+          continue;
+        }
+
         std::string bb_name = line.substr(0, pos);
-        int bb_dis = (int) (100.0 * atof(line.substr(pos + 1, line.length()).c_str()));
+        std::string dist_part = line.substr(pos + 1);
+        char *endptr = nullptr;
+        double dval = strtod(dist_part.c_str(), &endptr);
+
+        if (endptr == dist_part.c_str()) {
+          WARNF("distance file: non-numeric distance in line \"%s\"",
+                line.c_str());
+          ++skipped;
+          continue;
+        }
+
+        int bb_dis = (int) (100.0 * dval);
 
         bb_to_dis.emplace(bb_name, bb_dis);
         basic_blocks.push_back(bb_name);
 
       }
       cf.close();
+
+      if (skipped)
+        WARNF("distance file: skipped %u malformed/blank line(s).", skipped);
 
       if (getenv("AFLGO_DEBUG"))
         errs() << "[aflgo-pass] distance mode: loaded " << bb_to_dis.size()
@@ -338,6 +453,12 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
       FATAL("Unable to find %s.", DistancePath.c_str());
       return PreservedAnalyses::all();
     }
+
+  } else {
+
+    WARNF("Neither '-targets' nor '-distance' was given; falling back to "
+          "plain AFL instrumentation (no directed-mode artifacts will be "
+          "written).");
 
   }
 
@@ -400,15 +521,22 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
 
   if (is_aflgo_preprocessing) {
 
-    std::ofstream bbnames(OutDir + "/BBnames.txt", std::ofstream::out | std::ofstream::app);
-    std::ofstream bbcalls(OutDir + "/BBcalls.txt", std::ofstream::out | std::ofstream::app);
-    std::ofstream fnames(OutDir + "/Fnames.txt", std::ofstream::out | std::ofstream::app);
-    std::ofstream ftargets(OutDir + "/Ftargets.txt", std::ofstream::out | std::ofstream::app);
+    /* Buffer this module's artifacts in memory and append each list once,
+       under an exclusive lock, at the end of the pass (append_text_locked)
+       so parallel `make -j` builds cannot interleave partial lines. */
 
-    /* Create dot-files directory */
+    std::ostringstream bbnames, bbcalls, fnames, ftargets;
+
+    /* Create the output directory (parents included, idempotent) and the
+       dot-files subdirectory inside it. */
     std::string dotfiles(OutDir + "/dot-files");
-    if (sys::fs::create_directory(dotfiles)) {
-      FATAL("Could not create directory %s.", dotfiles.c_str());
+    if (std::error_code EC = sys::fs::create_directories(OutDir)) {
+      FATAL("Could not create directory %s: %s", OutDir.c_str(),
+            EC.message().c_str());
+    }
+    if (std::error_code EC = sys::fs::create_directory(dotfiles)) {
+      FATAL("Could not create directory %s: %s", dotfiles.c_str(),
+            EC.message().c_str());
     }
 
     /* Emit this module's call graph; gen_distance_fast.py merges the
@@ -418,6 +546,8 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
     /* file:line identifier per basic block, for BBnames.txt and the CFG
        dot-files. Source of truth for the writer below. */
     std::map<BasicBlock *, std::string> BBNames;
+
+    unsigned n_ftargets = 0;
 
     for (auto &F : M) {
 
@@ -516,11 +646,26 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
           writeCfgDot(cfgFile, F, BBNames);
         }
 
-        if (is_target)
+        if (is_target) {
           ftargets << F.getName().str() << "\n";
+          ++n_ftargets;
+        }
+
         fnames << F.getName().str() << "\n";
       }
     }
+
+    /* One locked append per list: safe under make -j. */
+
+    append_text_locked(OutDir + "/BBnames.txt", bbnames.str());
+    append_text_locked(OutDir + "/BBcalls.txt", bbcalls.str());
+    append_text_locked(OutDir + "/Fnames.txt", fnames.str());
+    append_text_locked(OutDir + "/Ftargets.txt", ftargets.str());
+
+    if (n_ftargets == 0)
+      WARNF("No function matched the -targets entries: Ftargets.txt will be "
+            "empty (check the '<file>:<line>' lines in %s).",
+            TargetsPath.c_str());
 
   } else {
     /* Distance instrumentation */

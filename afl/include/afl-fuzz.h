@@ -678,7 +678,8 @@ typedef struct afl_state {
       max_distance,                     /* Largest distance seen            */
       min_distance;                     /* Smallest distance seen           */
 
-  u32 t_x;                              /* Time to exploitation (minutes)   */
+  double t_x;                            /* Time to exploitation in minutes;
+                                           double so -c keeps sub-minute values */
   u8 cooling_schedule;                  /* Active schedule (-z)             */
   u8 go_debug;                          /* AFLGO_DEBUG=1: trace distances   */
 

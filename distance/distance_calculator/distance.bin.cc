@@ -161,10 +161,20 @@ std::vector<vertex_desc> cfg_calculation(
     std::vector<vertex_desc> targets;
     for (std::string line; getline(cg_distance_stream, line); ) {
         bo::trim(line);
+        if (line.empty()) continue;
         std::vector<std::string> splits;
-        bo::algorithm::split(splits, line, bo::is_any_of(","));;
-        assert(splits.size() == 2);
-        cg_distance[splits[0]] = std::stod(splits[1]);
+        bo::algorithm::split(splits, line, bo::is_any_of(","));
+        if (splits.size() != 2) {
+            cerr << "Warning: skipping malformed call-graph distance line \""
+                 << line << "\" (expected <name>,<distance>)\n";
+            continue;
+        }
+        try {
+            cg_distance[splits[0]] = std::stod(splits[1]);
+        } catch (const std::exception &e) {
+            cerr << "Warning: non-numeric distance in call-graph distance "
+                    "line \"" << line << "\": " << e.what() << "\n";
+        }
     }
     if (cg_distance.empty()) {
         cerr << "Call graph distance file is empty.\n";
@@ -173,9 +183,14 @@ std::vector<vertex_desc> cfg_calculation(
 
     for (std::string line; getline(cg_callsites_stream, line); ) {
         bo::trim(line);
+        if (line.empty()) continue;
         std::vector<std::string> splits;
-        bo::algorithm::split(splits, line, bo::is_any_of(","));;
-        assert(splits.size() == 2);
+        bo::algorithm::split(splits, line, bo::is_any_of(","));
+        if (splits.size() != 2) {
+            cerr << "Warning: skipping malformed call-sites line \""
+                 << line << "\" (expected <bb>,<function>)\n";
+            continue;
+        }
         if (not find_nodes(G, splits[0]).empty()) {
             if (cg_distance.find(splits[1]) != cg_distance.end()) {
                 if (bb_distance.find(splits[0]) != bb_distance.end()) {
