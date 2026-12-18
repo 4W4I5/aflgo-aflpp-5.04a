@@ -214,6 +214,46 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   history stays append-only since nothing was pushed at that point.
 - **Status:** Fixed.
 
+## 18. Silent empty intermediates in the directed pipeline
+
+- **Problem:** During the hello-world directed-fuzz wave (2026-12-19) the
+  distance step exited RC=0 while writing an empty distances file, and a
+  separately derived target list came back as an empty `Ftargets.txt` — with
+  no warning explaining either. Both failure modes look like success at the
+  shell level.
+- **Root cause:** Two matching gaps with no feedback branch. (a) The node
+  matcher in `distance/distance_calculator/distance.bin.cc` (`node_name()`)
+  wraps queries as `{name}` (call graph) / `{name:` (CFG), while the pass's
+  `BBnames.txt` entries carry a trailing colon (`hello.c:6:`), producing
+  `{hello.c:6::}`, which never matches CFG labels. (b) Target matching runs at
+  instruction debug-location granularity, so bare signature/attribute-only
+  lines match nothing (compare #14).
+- **Fix:** Clean the name lists before distance computation (strip trailing
+  colons, dedupe) — the step `examples/directed-smoke.sh` already performs
+  (`rev | cut -d: -f2- | rev | sort | uniq`) — and give targets lines that
+  carry instructions (signature plus body lines). The new acceptance harness
+  `/tmp/ossfuzz-hello-checks/checks.sh` encodes both steps. No source change
+  committed; a warning branch would complement the #14 work.
+- **Status:** Documented; workaround verified end-to-end by the acceptance
+  harness (7/7 checks against the hello-world work dir, 2026-12-19).
+
+## 19. Preprocessing artifact filenames are convention-only
+
+- **Problem:** Hand-wiring `distance.bin` / `gen_distance_fast.py` can pick
+  inconsistent artifact names (e.g. asking for `BBCalls.txt` when the pass
+  emits `BBcalls.txt`); mismatches surface only as file-not-found errors or,
+  worse, silently empty intermediates at distance time.
+- **Root cause:** The tools consume explicit paths with no shared defaults or
+  schema validation; nothing in the repo enforces one naming scheme (verified
+  by repo-wide grep: no hardcoded `BBCalls` literal exists anywhere).
+- **Fix:** Treat the pass's emitted set as canonical — `BBnames.txt`,
+  `BBcalls.txt`, `Fnames.txt`, `Ftargets.txt`, plus `dot-files/`
+  (`cg-*.dot`, `cfg.*.dot`) — and wire consumers to those names, or add a
+  small end-to-end driver so callers stop hand-assembling the steps that
+  `examples/directed-smoke.sh` already sequences.
+- **Status:** Documented; the acceptance harness follows the emitted names and
+  passed 7/7 (2026-12-19). No source change committed.
+
 ## Verification (final sign-off)
 
 All items below were verified with real captured command output after the last

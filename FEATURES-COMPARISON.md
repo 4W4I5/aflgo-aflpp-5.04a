@@ -72,3 +72,33 @@ Date: 2026-12-18. Compared:
      silently. Missing env inputs and empty/nonexistent targets degrade
      silently; warning output is being added in the parallel track
      (KNOWN-ISSUES #14).
+5. Hello-world OSS-Fuzz directed-fuzz wave (2026-12-19): an OSS-Fuzz-style
+   hello-world target (`LLVMFuzzerTestOneInput` grammar; note: upstream
+   google/oss-fuzz has no `docs/hello-world.md` at HEAD — the guide lives on
+   google.github.io/oss-fuzz) was built, fuzzed in directed and plain modes,
+   and acceptance-checked; all evidence captured under /tmp, live repo
+   untouched.
+   - **Directed run** (`/tmp/ossfuzz-hello/work`): `instrument/aflgo-clang`
+     build RC=0 with `-targets=`/`-distance=` (module summary: instrumented 53
+     BBs, distance-annotated 36, min 0 / max 1900; `temp/distance.cfg.txt`
+     has 17 lines). 125 s run on the AFL++ backend printed
+     `aflgo (yeah!) ++5.03c on the AFL++ backend` and `[+] Directed mode: exp
+     cooling schedule`; queue grew to 26 entries; 286 `[AFLGO t=` trace lines
+     in `fuzz-stderr.log`, all finite.
+   - **Plain baseline** (`/tmp/ossfuzz-baseline`): same target shape without
+     directed flags; `out/default/fuzzer_stats` after 120 s: execs_done=324264,
+     execs_per_sec=2698.44, corpus_count=12 (7 seeds in; 6 havoc finds),
+     edges_found=19, saved_crashes=0, saved_hangs=0, total_tmout=0,
+     stability=100.00%, `afl_version=++5.03c`. No directed-only artifacts
+     written (plain-mode cleanliness confirmed). Comparison: directed mode's
+     value is distance-guided energy toward targets, not raw throughput; both
+     runs used identical seed/time discipline.
+   - **Acceptance harness** (`/tmp/ossfuzz-hello-checks/checks.sh`, contract
+     `checks.sh <hello-world-dir> [results-dir]`): 7 checks (build RC,
+     preprocess artifacts, non-target distances > 0, queue growth, finite
+     traces, plain-mode cleanliness, malformed-line warning). Final run
+     against the hello-world work dir: **7/7 PASS**, exit 0 — e.g.
+     `[aflgo-pass] BB hello_fuzz.c:63 -> distance 1231`, queue 24 > 2 seeds,
+     264 trace lines all finite; idempotent re-run in 0.15 s. Stub dry-runs
+     (pass/negative/bad-path/no-args) logged under `selftest-logs/`. Pipeline
+     findings folded into KNOWN-ISSUES #18–#19.
