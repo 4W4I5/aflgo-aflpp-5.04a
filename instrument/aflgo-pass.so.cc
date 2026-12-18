@@ -35,6 +35,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 
+#include "llvm/Config/llvm-config.h" /* LLVM_VERSION_MAJOR gates below */
 #include "llvm/ADT/Statistic.h"
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/IRBuilder.h"
@@ -61,6 +62,35 @@ using namespace llvm;
 
 #ifndef AFLGO_VERSION
 #define AFLGO_VERSION "dev"
+#endif
+
+/* Pointer-type helpers, version-gated (llvm18-audit.md F4): LLVM 23
+   deprecates the pointee forms PointerType::get(Ty, AS) and
+   Type::getPointerTo() in favour of the Context-only overload, which is
+   equivalent under opaque pointers. Majors before 23 keep the original,
+   warning-free forms so their IR output is unchanged. */
+#if LLVM_VERSION_MAJOR >= 23
+
+static inline PointerType *AFLGoI8PtrTy(LLVMContext &C) {
+  return PointerType::get(C, /*AddressSpace=*/0);
+}
+
+static inline PointerType *AFLGoPtrTo(Type *Ty, LLVMContext &C) {
+  (void)Ty; /* opaque pointers carry no pointee on this major */
+  return PointerType::get(C, /*AddressSpace=*/0);
+}
+
+#else
+
+static inline PointerType *AFLGoI8PtrTy(LLVMContext &C) {
+  return PointerType::get(Type::getInt8Ty(C), /*AddressSpace=*/0);
+}
+
+static inline PointerType *AFLGoPtrTo(Type *Ty, LLVMContext &C) {
+  (void)C;
+  return Ty->getPointerTo();
+}
+
 #endif
 
 cl::opt<std::string> DistanceFile(
@@ -514,7 +544,7 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
        __afl_prev_loc is thread-local. */
 
     GlobalVariable *AFLMapPtr =
-        new GlobalVariable(M, PointerType::get(Int8Ty, 0), false,
+        new GlobalVariable(M, AFLGoI8PtrTy(C), false,
                            GlobalValue::ExternalLinkage, 0, "__afl_area_ptr");
 
     GlobalVariable *AFLPrevLoc = new GlobalVariable(
@@ -588,7 +618,7 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
 
         /* Load SHM pointer */
 
-        LoadInst *MapPtr = IRB.CreateLoad(PointerType::get(Int8Ty, 0), AFLMapPtr);
+        LoadInst *MapPtr = IRB.CreateLoad(AFLGoI8PtrTy(C), AFLMapPtr);
         MapPtr->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
 
         /* Typed GEP form: i8 base + index, same byte-offset semantics as the
@@ -626,7 +656,7 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
           Value *IncrDist = IRB.CreateAdd(MapDist, Distance);
 
           IRB.CreateStore(IncrDist,
-                          IRB.CreateBitCast(MapDistPtr, LargestType->getPointerTo()))
+                          IRB.CreateBitCast(MapDistPtr, AFLGoPtrTo(LargestType, C)))
               ->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
 
           /* Increase count at shm[MAPSIZE + (4 or 8)] */
@@ -639,7 +669,7 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
           Value *IncrCnt = IRB.CreateAdd(MapCnt, One);
 
           IRB.CreateStore(IncrCnt,
-                          IRB.CreateBitCast(MapCntPtr, LargestType->getPointerTo()))
+                          IRB.CreateBitCast(MapCntPtr, AFLGoPtrTo(LargestType, C)))
               ->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
 
           if (dist_debug) {

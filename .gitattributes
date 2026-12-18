@@ -1,13 +1,6 @@
-# Executable sources must stay LF so checkouts work under WSL bash and#
-Git
-Bash
-alike.
-Windows
-mirrors
-with
-core.autocrlf=true
-would
-otherwise# produce CRLF working trees, and WSL bash then fails on the line endings.
+# Executable sources must stay LF so checkouts work under WSL bash and
+# Windows mirrors with core.autocrlf=true would otherwise produce CRLF
+# working trees, and WSL bash then fails on the line endings.
 *.sh text eol=lf
 *.py text eol=lf
 *.c text eol=lf

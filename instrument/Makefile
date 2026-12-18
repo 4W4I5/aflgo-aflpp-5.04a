@@ -17,6 +17,23 @@ VERSION     = $(AFLGO_VERSION)$(if $(BACKEND_VERSION),+backend-$(BACKEND_VERSION
 
 LLVM_CONFIG ?= llvm-config
 
+# Toolchain selector for reproducible builds against a specific LLVM major:
+#   make TOOLCHAIN=18     ->  llvm-config-18 + clang-18 + clang++-18
+#   make TOOLCHAIN=23     ->  llvm-config-23 + clang-23 + clang++-23
+# aflgo-pass.so must be built against the same LLVM major as the clang that
+# aflgo-clang invokes at compile time; a cross-major plugin crashes clang at
+# load time (measured: SIGSEGV or undefined-symbol dlopen failure). Explicit
+# LLVM_CONFIG / CC / CXX values on the command line still take precedence.
+ifdef TOOLCHAIN
+  LLVM_CONFIG := llvm-config-$(TOOLCHAIN)
+  ifeq "$(origin CC)" "default"
+    CC  = clang-$(TOOLCHAIN)
+  endif
+  ifeq "$(origin CXX)" "default"
+    CXX = clang++-$(TOOLCHAIN)
+  endif
+endif
+
 CFLAGS      ?= -O3 -funroll-loops
 CFLAGS      += -Wall -D_FORTIFY_SOURCE=2 -g -Wno-pointer-sign -DAFLGO_VERSION=\"$(VERSION)\"
 
@@ -44,9 +61,19 @@ endif
 # probably better.
 
 ifeq "$(origin CC)" "default"
-  CC         = clang
-  CXX        = clang++
+  # Derive the compiler from llvm-config's bindir so a bare make cannot mix a
+  # PATH clang of one LLVM major with headers/libs of another (audit F1).
+  # Falls back to the plain names when the bindir has no clang.
+  CC         = $(if $(wildcard $(LLVM_BINDIR)/clang),$(LLVM_BINDIR)/clang,clang)
+  CXX        = $(if $(wildcard $(LLVM_BINDIR)/clang++),$(LLVM_BINDIR)/clang++,clang++)
 endif
+
+# Toolchain locations, resolved once from llvm-config (audit F1 support).
+LLVM_BINDIR    = $(shell $(LLVM_CONFIG) --bindir 2>/dev/null)
+LLVM_MAJOR_NUM = $(shell $(LLVM_CONFIG) --version 2>/dev/null | cut -d. -f1)
+
+# Stamp the LLVM major into the wrapper so it can refuse a cross-major load.
+CFLAGS += -DAFL_PASS_LLVM_MAJOR=$(LLVM_MAJOR_NUM)
 
 PROGS = aflgo-clang aflgo-pass.so aflgo-runtime.o aflgo-runtime-32.o aflgo-runtime-64.o
 
@@ -58,8 +85,23 @@ test_deps:
 	@echo "[*] Checking LLVM version (>= 14 required for pass-plugin API)..."
 	@LLVM_MAJOR=`$(LLVM_CONFIG) --version | cut -d. -f1`; \
 	if [ "$$LLVM_MAJOR" -lt 14 ]; then echo "[-] LLVM >= 14 required, found $$LLVM_MAJOR"; exit 1; fi
+	@echo "[*] Checking the wrapper's LLVM major stamp..."
+	@echo "$(LLVM_MAJOR_NUM)" | grep -q '^[0-9]\+$$' || ( echo "[-] '$(LLVM_CONFIG) --version' did not yield a numeric major (got '$(LLVM_MAJOR_NUM)')."; exit 1 )
 	@echo "[*] Checking for working '$(CC)'..."
 	@which $(CC) >/dev/null 2>&1 || ( echo "[-] Oops, can't find '$(CC)'. Make sure that it's in your \$$PATH (or set \$$CC and \$$CXX)."; exit 1 )
+	@echo "[*] Checking clang/LLVM version match (plugin ABI)..."
+	@CLANG_MAJOR=`$(CC) --version | sed -n "s/.*version \([0-9][0-9]*\).*/\1/p" | head -1`; \
+	LLVM_MAJOR=`$(LLVM_CONFIG) --version | cut -d. -f1`; \
+	if [ -z "$$CLANG_MAJOR" ]; then echo "[-] Cannot parse clang version from '$(CC) --version'."; exit 1; fi; \
+	if [ "$$CLANG_MAJOR" != "$$LLVM_MAJOR" ]; then \
+	  echo "[-] $(CC) is LLVM $$CLANG_MAJOR but $(LLVM_CONFIG) is LLVM $$LLVM_MAJOR."; \
+	  echo "    aflgo-pass.so built against one LLVM major crashes a clang of another."; \
+	  echo "    Use a matched pair, e.g.:"; \
+	  echo "      make TOOLCHAIN=$$LLVM_MAJOR"; \
+	  echo "      make CC=clang-$$LLVM_MAJOR CXX=clang++-$$LLVM_MAJOR LLVM_CONFIG=llvm-config-$$LLVM_MAJOR"; \
+	  exit 1; \
+	fi; \
+	echo "[+] Toolchain match: $(CC) + $(LLVM_CONFIG) (both LLVM $$LLVM_MAJOR)"
 	@echo "[*] Checking for '../afl/afl-showmap'..."
 	@test -f ../afl/afl-showmap || ( echo "[-] Oops, can't find '../afl/afl-showmap'. Be sure to compile AFL++ first (make -C afl binary-only)."; exit 1 )
 	@echo "[+] All set and ready to build."

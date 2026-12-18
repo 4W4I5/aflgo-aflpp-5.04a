@@ -53,7 +53,18 @@ $apt_get install -y \
 # clang that aflgo-clang calls at compile time: plain "clang" from PATH,
 # or AFL_CC / AFL_CXX. Resolve a matching pair. Prefer the system clang
 # when its version equals llvm-config's; otherwise try versioned pairs,
-# newest first. Set LLVM_CONFIG (and optionally CC/CXX) to override.
+# newest first. Set TOOLCHAIN=<major>, LLVM_CONFIG, or CC/CXX to override:
+#   TOOLCHAIN=18 ./build.sh  ->  clang-18 + clang++-18 + llvm-config-18
+# The same selector works for the instrumenter alone:
+#   make -C instrument clean all TOOLCHAIN=18
+
+# TOOLCHAIN=<major> selects a versioned pair, matching `make TOOLCHAIN=<major>`
+# in instrument/. Explicit CC/CXX/LLVM_CONFIG values still win over it.
+if [ -n "${TOOLCHAIN:-}" ] && [ -z "${LLVM_CONFIG:-}" ]; then
+  export LLVM_CONFIG="llvm-config-${TOOLCHAIN}"
+  export CC="${CC:-clang-${TOOLCHAIN}}"
+  export CXX="${CXX:-clang++-${TOOLCHAIN}}"
+fi
 
 if [ -z "${LLVM_CONFIG:-}" ]; then
 

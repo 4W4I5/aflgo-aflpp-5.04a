@@ -102,6 +102,42 @@ static void edit_params(u32 argc, char** argv) {
     cc_params[0] = alt_cc ? alt_cc : (u8*)"clang";
   }
 
+#ifdef AFL_PASS_LLVM_MAJOR
+  {
+    /* Audit F3 guard: aflgo-pass.so was built against one LLVM major. A
+       cross-major plugin load crashes clang (plugin API v1 vs v2, changed
+       cl::Option signature), so fail here with an actionable message. */
+    char gcmd[512], gbuf[160];
+    int vmajor = -1;
+    FILE *gf = NULL;
+
+    snprintf(gcmd, sizeof gcmd, "%s --version 2>/dev/null | head -1", cc_params[0]);
+    gf = popen(gcmd, "r");
+
+    if (gf) {
+      if (fgets(gbuf, sizeof gbuf, gf)) {
+        char *vp = strstr(gbuf, "version ");
+        if (vp) vmajor = atoi(vp + 8);
+      }
+      pclose(gf);
+    }
+
+    if (vmajor > 0 && vmajor != AFL_PASS_LLVM_MAJOR) {
+      fprintf(stderr,
+              "[-] aflgo-pass.so targets LLVM %d, but '%s' reports LLVM %d.\n"
+              "    Cross-major plugin loading crashes clang. Fix one of:\n"
+              "      export AFL_CC=clang-%d AFL_CXX=clang++-%d\n"
+              "    or rebuild: make -C instrument clean all LLVM_CONFIG=llvm-config-%d\n",
+              AFL_PASS_LLVM_MAJOR, cc_params[0], vmajor, AFL_PASS_LLVM_MAJOR, AFL_PASS_LLVM_MAJOR, vmajor);
+      exit(1);
+    } else if (vmajor <= 0) {
+      /* Version parse failed: make the skipped check visible. */
+      fprintf(stderr, "[-] Could not parse LLVM major from '%s' --version; "
+                      "skipping plugin ABI check.\n", cc_params[0]);
+    }
+  }
+#endif
+
   /* There are two ways to compile afl-clang-fast. In the traditional mode, we
      use afl-llvm-pass.so to inject instrumentation. In the experimental
      'trace-pc-guard' mode, we use native LLVM instrumentation callbacks

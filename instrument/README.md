@@ -27,6 +27,20 @@ called `aflgo-clang` and `aflgo-clang++` in current directory. For compatibility
 there are also `afl-clang-fast` (symlink to `aflgo-clang`) and `afl-clang-fast++`
 (symlink to `aflgo-clang++`).
 
+To build against a specific LLVM major, use the toolchain selector (the same
+knob as the root `build.sh`):
+
+```bash
+make clean all TOOLCHAIN=18      # llvm-config-18 + clang-18 + clang++-18
+make clean all TOOLCHAIN=23      # llvm-config-23 + clang-23 + clang++-23
+```
+
+Equivalent explicit form: `make LLVM_CONFIG=llvm-config-18 CC=clang-18
+CXX=clang++-18`. The build verifies that `CC` and `LLVM_CONFIG` report the
+same LLVM major version and fails otherwise: a plugin built against one
+major crashes a clang of another at load time (SIGSEGV or undefined symbol;
+see `../llvm18-audit.md`, F2).
+
 Set `CC` and `CXX` to a clang/clang++ pair of the same LLVM major version as
 your `llvm-config`. The root `build.sh` resolves such a pair for you. At fuzz
 compile time, aflgo-clang calls plain `clang` from PATH unless you export

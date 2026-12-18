@@ -79,8 +79,30 @@ cd examples
 - cmake, make, python3
 - No Gold linker plugin, no LTO save-temps, no LLVM source build
 
-Set `LLVM_CONFIG=/path/to/llvm-config` before running `build.sh` to pick a
-specific toolchain.
+## Toolchain selection
+
+`build.sh` auto-detects a matched clang/llvm-config pair (newest first). To
+build against a specific LLVM major, use the `TOOLCHAIN` selector:
+
+```bash
+TOOLCHAIN=18 ./build.sh     # clang-18 + llvm-config-18
+TOOLCHAIN=23 ./build.sh     # clang-23 + llvm-config-23
+```
+
+The instrumenter alone accepts the same selector, plus the explicit form:
+
+```bash
+make -C instrument clean all TOOLCHAIN=18
+make -C instrument clean all LLVM_CONFIG=llvm-config-18 CC=clang-18 CXX=clang++-18
+```
+
+`aflgo-pass.so` must be built against the same LLVM major as the clang that
+`aflgo-clang` invokes at compile time (PATH `clang`, or `AFL_CC` / `AFL_CXX`):
+a plugin built against a different major crashes clang when it is loaded.
+The Makefile refuses mismatched CC/llvm-config pairs, and `build.sh` prints
+the matching `export AFL_CC=<clang> AFL_CXX=<clang++>` lines when PATH's
+clang differs from the build toolchain. Measured failure modes: F1-F3 in
+`llvm18-audit.md`.
 
 # Environment Variables
 
@@ -254,8 +276,9 @@ and applies the AFLGo power schedule in `calculate_score()`.
 - **Toolchain match**: aflgo-clang calls `clang` from PATH (or `AFL_CC` /
   `AFL_CXX`). This compiler must have the same LLVM major version as the
   `LLVM_CONFIG` used at build time. A mismatch makes clang refuse to load
-  the pass plugin with a version error. `build.sh` detects the mismatch and
-  prints the exports that fix it.
+  the pass plugin with a version error, or crashes it. `build.sh` detects
+  the mismatch and prints the exports that fix it; the instrumenter wrapper
+  checks the stamped major at every compile and stops with the same advice.
 - **Fast resume**: resumed queue entries keep neutral energy until the fuzzer
   tracks them again, because per-entry distances are not stored on disk. New
   discoveries after a resume get directed treatment immediately.

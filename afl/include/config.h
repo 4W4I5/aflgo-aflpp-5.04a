@@ -659,7 +659,9 @@ We add 4 byte for one u32 length field. */
 /* AFLGo directed fuzzing.
    The instrumentation pass writes per-execution distance sums into two
    accumulator slots directly after the coverage map: total distance at
-   MAP_SIZE and hit count at MAP_SIZE + 8 (64-bit targets). */
+   MAP_SIZE, hit count at MAP_SIZE + 8 on x86_64 or MAP_SIZE + 4 on 32-bit
+   targets (see MapCntLoc in instrument/aflgo-pass.so.cc); AFLGO_SHM_EXTRA
+   covers both layouts. */
 
 #define AFLGO_SHM_EXTRA   16
 #define AFLGO_TRACE_TOTAL (MAP_SIZE + AFLGO_SHM_EXTRA)
