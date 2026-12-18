@@ -11,16 +11,18 @@
 #   http://www.apache.org/licenses/LICENSE-2.0
 #
 
-VERSION     = $(shell grep '^\#define VERSION ' ../afl-2.57b/config.h | cut -d '"' -f2)
+AFLGO_VERSION   ?= 2.0
+BACKEND_VERSION := $(shell grep -o 'v[0-9][0-9.a-z]*c' ../afl/AFLGO-VENDOR.txt 2>/dev/null | head -1)
+VERSION     = $(AFLGO_VERSION)$(if $(BACKEND_VERSION),+backend-$(BACKEND_VERSION),)
 
 LLVM_CONFIG ?= llvm-config
 
 CFLAGS      ?= -O3 -funroll-loops
-CFLAGS      += -Wall -D_FORTIFY_SOURCE=2 -g -Wno-pointer-sign -DVERSION=\"$(VERSION)\" 
+CFLAGS      += -Wall -D_FORTIFY_SOURCE=2 -g -Wno-pointer-sign -DAFLGO_VERSION=\"$(VERSION)\"
 
 CXXFLAGS    ?= -O3 -funroll-loops
 CXXFLAGS    += -Wall -D_FORTIFY_SOURCE=2 -g -Wno-pointer-sign \
-               -DVERSION=\"$(VERSION)\" -Wno-variadic-macros
+               -DAFLGO_VERSION=\"$(VERSION)\" -Wno-variadic-macros
 
 ifdef AFLGO_TRACING
   CFLAGS    += -DAFLGO_TRACING=1
@@ -53,10 +55,13 @@ all: test_deps $(PROGS) test_build all_done
 test_deps:
 	@echo "[*] Checking for working 'llvm-config'..."
 	@which $(LLVM_CONFIG) >/dev/null 2>&1 || ( echo "[-] Oops, can't find 'llvm-config'. Install clang or set \$$LLVM_CONFIG or \$$PATH beforehand."; echo "    (Sometimes, the binary will be named llvm-config-3.5 or something like that.)"; exit 1 )
+	@echo "[*] Checking LLVM version (>= 14 required for pass-plugin API)..."
+	@LLVM_MAJOR=`$(LLVM_CONFIG) --version | cut -d. -f1`; \
+	if [ "$$LLVM_MAJOR" -lt 14 ]; then echo "[-] LLVM >= 14 required, found $$LLVM_MAJOR"; exit 1; fi
 	@echo "[*] Checking for working '$(CC)'..."
 	@which $(CC) >/dev/null 2>&1 || ( echo "[-] Oops, can't find '$(CC)'. Make sure that it's in your \$$PATH (or set \$$CC and \$$CXX)."; exit 1 )
-	@echo "[*] Checking for '../afl-2.57b/afl-showmap'..."
-	@test -f ../afl-2.57b/afl-showmap || ( echo "[-] Oops, can't find '../afl-2.57b/afl-showmap'. Be sure to compile AFL first."; exit 1 )
+	@echo "[*] Checking for '../afl/afl-showmap'..."
+	@test -f ../afl/afl-showmap || ( echo "[-] Oops, can't find '../afl/afl-showmap'. Be sure to compile AFL++ first (make -C afl binary-only)."; exit 1 )
 	@echo "[+] All set and ready to build."
 
 aflgo-clang: aflgo-clang.c | test_deps
@@ -84,8 +89,8 @@ test_build: $(PROGS)
 	unset AFL_USE_ASAN AFL_USE_MSAN AFL_INST_RATIO; AFL_QUIET=1 AFL_CC=$(CC) ./aflgo-clang $(CFLAGS) ./test-instr.c -o test-instr $(LDFLAGS)
 # Use /dev/null to avoid problems with optimization messing up expected
 # branches. See https://github.com/google/AFL/issues/30.
-	../afl-2.57b/afl-showmap -m none -q -o .test-instr0 ./test-instr < /dev/null
-	echo 1 | ../afl-2.57b/afl-showmap -m none -q -o .test-instr1 ./test-instr
+	../afl/afl-showmap -m none -q -o .test-instr0 ./test-instr < /dev/null
+	echo 1 | ../afl/afl-showmap -m none -q -o .test-instr1 ./test-instr
 	@rm -f test-instr
 	@cmp -s .test-instr0 .test-instr1; DR="$$?"; rm -f .test-instr0 .test-instr1; if [ "$$DR" = "0" ]; then echo; echo "Oops, the instrumentation does not seem to be behaving correctly!"; echo; exit 1; fi
 	@echo "[+] All right, the instrumentation seems to be working!"

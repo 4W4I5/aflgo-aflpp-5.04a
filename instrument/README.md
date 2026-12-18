@@ -35,7 +35,7 @@ make
 Be sure to also include CXX set to `aflgo-clang++` for C++ code.
 
 The tool honors roughly the same environmental variables as afl-gcc (see
-`afl-2.57b/docs/env_variables.txt`). This includes `AFL_INST_RATIO`, `AFL_USE_ASAN`,
+`afl/docs/env_variables.txt`). This includes `AFL_INST_RATIO`, `AFL_USE_ASAN`,
 `AFL_HARDEN`, and `AFL_DONT_OPTIMIZE`.
 
 ## Incomplete CG and CFGs
@@ -132,7 +132,7 @@ the impact of memory leaks and similar glitches; 1000 is a good starting point,
 and going much higher increases the likelihood of hiccups without giving you
 any real performance benefits.
 
-A more detailed template is shown in `afl-2.57b/experimental/persistent_demo/`.
+A more detailed template is shown in `afl/experimental/persistent_demo/`.
 Similarly to the previous mode, the feature works only with `aflgo-clang` / `afl-clang-fast`;
 `#ifdef` guards can be used to suppress it when using other compilers.
 

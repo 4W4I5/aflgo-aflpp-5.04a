@@ -1,130 +1,114 @@
 #!/bin/bash
+#
+# AFLGo build script - AFL++ backend on a system LLVM/clang.
+#
+# Unlike the old script, this does not build LLVM from source and it does
+# not need the Gold linker plugin or LTO save-temps: call graphs and CFGs
+# are emitted by the AFLGo instrumentation pass at compile time.
+#
+# Requirements: clang + llvm-config (LLVM >= 14, tested with 18 and 23),
+# Boost headers/libs for the distance calculator, cmake, make.
+#
+set -euo pipefail
 
-if command -v sudo &> /dev/null
-then
+cd "$( dirname "${BASH_SOURCE[0]}" )" # go to where build.sh is located
+
+if sudo -n true 2>/dev/null; then
     apt_get="sudo apt-get"
+elif [ "$(id -u)" = "0" ]; then
+    apt_get="apt-get"          # already root (e.g., wsl -u root)
 else
-    apt_get="apt-get"
+    apt_get="sudo apt-get"     # will prompt or fail; rerun as root if needed
 fi
-
-set -euo pipefail # exit on error
-
-cd $( dirname "${BASH_SOURCE[0]}" ) # go to where build.sh is located
-
-######################################
-### Build and install clang & LLVM ###
-######################################
 
 export DEBIAN_FRONTEND=noninteractive # jump over "Configuring tzdata"
 export LC_ALL=C
 
+######################################
+### 1. Prerequisite packages       ###
+######################################
+
 $apt_get update
 
-LLVM_DEP_PACKAGES="build-essential make cmake ninja-build git binutils-gold binutils-dev curl wget python3"
-$apt_get install -y $LLVM_DEP_PACKAGES
+$apt_get install -y \
+    build-essential make cmake git pkg-config \
+    autoconf automake libtool-bin gawk \
+    clang python3 python3-dev \
+    libboost-all-dev || \
+    echo "[!] Some packages are missing; see messages above."
 
-export CXX=g++
-export CC=gcc
-unset CFLAGS
-unset CXXFLAGS
+# Note: the --python-only distance mode (distance.py) additionally needs
+# the python packages networkx and pydot. The default mode (distance.bin)
+# needs nothing beyond what is installed above.
 
-pushd instrument
+######################################
+### 2. LLVM / clang selection      ###
+######################################
 
-mkdir -p llvm_tools
+# Point LLVM_CONFIG at a specific toolchain if you need one, for example:
+#   export LLVM_CONFIG=llvm-config-18
+if [ -z "${LLVM_CONFIG:-}" ]; then
+  for candidate in llvm-config llvm-config-18 llvm-config-19 \
+                   llvm-config-20 llvm-config-21; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      LLVM_CONFIG="$candidate"
+      break
+    fi
+  done
+fi
 
-pushd llvm_tools
+if [ -z "${LLVM_CONFIG:-}" ] || ! command -v "$LLVM_CONFIG" >/dev/null 2>&1; then
+  echo "[-] llvm-config not found. Install clang+llvm, or set LLVM_CONFIG." >&2
+  exit 1
+fi
 
-wget -O llvm-11.0.0.src.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-11.0.0/llvm-11.0.0.src.tar.xz
-tar -xf llvm-11.0.0.src.tar.xz
-mv      llvm-11.0.0.src        llvm
+export LLVM_CONFIG
 
-wget -O  clang-11.0.0.src.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-11.0.0/clang-11.0.0.src.tar.xz
-tar -xf  clang-11.0.0.src.tar.xz
-mv       clang-11.0.0.src        clang
+echo "[+] Using $LLVM_CONFIG ($($LLVM_CONFIG --version))"
 
-wget -O compiler-rt-11.0.0.src.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-11.0.0/compiler-rt-11.0.0.src.tar.xz
-tar -xf compiler-rt-11.0.0.src.tar.xz
-mv      compiler-rt-11.0.0.src        compiler-rt
+# The aflgo-clang wrapper calls clang/clang++ from PATH (or AFL_CC/AFL_CXX).
+if ! command -v clang >/dev/null 2>&1; then
+  echo "[-] clang not found in PATH." >&2
+  exit 1
+fi
 
-mkdir -p build
+######################################
+### 3. Build the AFL++ backend     ###
+######################################
 
-pushd build
-
-cmake -G "Ninja" \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DLLVM_TARGETS_TO_BUILD="X86" \
-      -DLLVM_BINUTILS_INCDIR=/usr/include \
-      -DLLVM_ENABLE_PROJECTS="clang;compiler-rt" \
-      -DLLVM_BUILD_TESTS=OFF \
-      -DLLVM_INCLUDE_TESTS=OFF \
-      -DLLVM_BUILD_BENCHMARKS=OFF \
-      -DLLVM_INCLUDE_BENCHMARKS=OFF \
-      ../llvm
-ninja; ninja install
-
-popd # go to llvm_tools
-
-popd # go to instrument
-
-popd # go to where build.sh is located
-
-#######################################
-### Install LLVMgold in bfd-plugins ###
-#######################################
-
-mkdir -p /usr/lib/bfd-plugins
-cp /usr/local/lib/libLTO.so /usr/lib/bfd-plugins
-cp /usr/local/lib/LLVMgold.so /usr/lib/bfd-plugins
-
-#############################
-### Install some packages ###
-#############################
-
-$apt_get install -y python3-dev python3-pip pkg-config autoconf automake libtool-bin gawk libboost-all-dev
-
-# See https://networkx.org/documentation/stable/release/index.html
-case `python3 -c 'import sys; print(sys.version_info[:][1])'` in
-    [01])
-        python3 -m pip install 'networkx<1.9';;
-    2)
-        python3 -m pip install 'networkx<1.11';;
-    3)
-        python3 -m pip install 'networkx<2.0';;
-    4)
-        python3 -m pip install 'networkx<2.2';;
-    5)
-        python3 -m pip install 'networkx<2.5';;
-    6)
-        python3 -m pip install 'networkx<2.6';;
-    7)
-        python3 -m pip install 'networkx<2.7';;
-    8)
-        python3 -m pip install 'networkx<=3.1';;
-    *)
-        python3 -m pip install networkx;;
-esac
-python3 -m pip install pydot pydotplus
-
-##############################
-### Build AFLGo components ###
-##############################
-
-export CXX=`which clang++`
-export CC=`which clang`
-export LLVM_CONFIG=`which llvm-config`
-
-pushd afl-2.57b
-make clean all
+# binary-only builds afl-fuzz, afl-showmap, afl-tmin and friends with
+# -DAFLGO_IMPL=1 (patched into afl/GNUmakefile). Binaries land in afl/.
+pushd afl
+make clean >/dev/null 2>&1 || true
+make binary-only
 popd
 
+######################################
+### 4. Build the AFLGo instrumenter ###
+######################################
+
+export CC=${CC:-clang}
+export CXX=${CXX:-clang++}
+
 pushd instrument
-make clean all
+make clean all LLVM_CONFIG="$LLVM_CONFIG"
 popd
+
+######################################
+### 5. Build the distance calculator ###
+######################################
 
 pushd distance/distance_calculator
-cmake ./
-cmake --build ./
+cmake .
+cmake --build .
 popd
 
+test -x distance/distance_calculator/distance.bin || \
+  echo "[-] distance.bin was not built; check the Boost installation." >&2
+
 echo -e '\x1b[0;36mAFLGo (yeah!) \x1b[0;32mbuild is done \x1b[0m'
-#########   cCYA   #############    cGRN   ############# cRST ###
+echo "Backend: $(cat afl/AFLGO-VENDOR.txt)"
+echo ""
+echo "Next steps:"
+echo "  sudo sh -c 'echo core > /proc/sys/kernel/core_pattern'"
+echo "  Self-contained pipeline test:  examples/directed-smoke.sh"

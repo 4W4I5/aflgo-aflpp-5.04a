@@ -12,8 +12,14 @@
 
 */
 
-#include "../afl-2.57b/config.h"
-#include "../afl-2.57b/types.h"
+#include "../afl/include/config.h"
+#include "../afl/include/types.h"
+
+/* AFL++ names the random macro AFL_R(); the trace-pc-guard init code below
+   still uses the old short name from AFL 2.57b. */
+#ifndef R
+#define R(x) AFL_R(x)
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,9 +44,29 @@
 //#define AFLGO_TRACING
 
 #ifdef AFLGO_TRACING
-#include "../afl-2.57b/hash.h"
 #include "hashset.h"
 #include <assert.h>
+
+/* Self-contained hash32: the runtime is linked into targets standalone, so
+   it cannot rely on objects from the AFL++ library. The value only feeds a
+   dedup hashset; 0 and 1 are reserved as empty-slot markers there. */
+static u32 aflgo_hash32(u8 *key, u32 len, u32 seed) {
+
+  u32 hash = seed ^ len;
+
+  for (u32 i = 0; i < len; i++) {
+
+    hash = (hash ^ key[i]) * 0x27d4eb2d;
+    hash += (hash << 12);
+    hash ^= (hash >> 22);
+
+  }
+
+  if (!hash || hash == 1) hash = 2;
+
+  return hash;
+
+}
 
 /* Variables for profiling */
 hashset_t edgeSet;
@@ -455,10 +481,12 @@ int hashset_is_member(hashset_t set, void *item)
 inline __attribute__((always_inline))
 void writeBB(const char* bbname) {
     strcat(edgeStr, bbname);
-    size_t cksum=(size_t)hash32(bbname, strlen(edgeStr), 0xa5b35705);
+    /* Hash the BB name itself (upstream hashed it with the length of the
+       accumulated string, which could overread the literal). */
+    size_t cksum=(size_t)aflgo_hash32((u8*)bbname, (u32)strlen(bbname), 0xa5b35705);
     if(!hashset_is_member(edgeSet,(void*)cksum)) {
         fprintf(filefd, "[BB]: %s\n", bbname);
-        hashset_add(edgeSet, (void*)cksum);
+        hashset_add(edgeSet,(void*)cksum);
     }
     strcpy(edgeStr, bbname);
     fflush(filefd);

@@ -1,139 +1,146 @@
 # AFLGo: Directed Greybox Fuzzing
-<a href="https://mboehme.github.io/paper/CCS17.pdf" target="_blank"><img src="https://github.com/mboehme/mboehme.github.io/blob/master/paper/CCS17.png" align="right" width="250"></a>
-AFLGo is an extension of <a href="https://lcamtuf.coredump.cx/afl/" target="_blank">American Fuzzy Lop (AFL)</a>.
-Given a set of target locations (e.g., `folder/file.c:582`), AFLGo generates inputs specifically with the objective to exercise these target locations.
+
+[![](https://mboehme.github.io/paper/CCS17.png)](https://mboehme.github.io/paper/CCS17.pdf)
+AFLGo is an extension of [American Fuzzy Lop (AFL)](https://lcamtuf.coredump.cx/afl/). Given a set of target locations (e.g., `folder/file.c:582`), AFLGo generates inputs specifically with the objective to exercise these target locations.
 
 Unlike AFL, AFLGo spends most of its time budget on reaching specific target locations without wasting resources stressing unrelated program components. This is particularly interesting in the context of
-* **patch testing** by setting changed statements as targets. When a critical component is changed, we would like to check whether this introduced any vulnerabilities. AFLGo, a fuzzer that can focus on those changes, has a higher chance of exposing the regression.
-* **static analysis report verification** by setting statements as targets that a static analysis reports as potentially dangerous or vulnerability-inducing. When assessing the security of a program, static analysis tools might identify dangerous locations, such as critical system calls. AFLGo can generate inputs that actually show that this is indeed no false positive.
-* **information flow detection** by setting sensitive sources and sinks as targets. To expose data leakage vulnerabilities, a security researcher would like to generate executions that exercise sensitive sources containing private information and sensitive sinks where data becomes visible to the outside world. A directed fuzzer can be used to generate such executions efficiently.
-* **crash reproduction**  by setting method calls in the stack-trace as targets. When in-field crashes are reported, only the stack-trace and some environmental parameters are sent to the in-house development team. To preserve the user's privacy, the specific crashing input is often not available. AFLGo could help the in-house team to swiftly reproduce these crashes.
 
-AFLGo is based on <a href="http://lcamtuf.coredump.cx/afl/" target="_blank">AFL</a> from Michał Zaleski \<lcamtuf@coredump.cx\>. Checkout the project [awesome-directed-fuzzing](https://github.com/strongcourage/awesome-directed-fuzzing) for related work on directed greybox/whitebox fuzzing.
+- **patch testing** by setting changed statements as targets. When a critical component is changed, we would like to check whether this introduced any vulnerabilities. AFLGo, a directed fuzzer that can focus on those changes, has a higher chance of exposing the regression.
+- **static analysis report verification** by setting statements as targets that a static analysis tool reports as potentially dangerous or vulnerability-inducing. When assessing the security of a program, static analysis tools might identify dangerous locations, such as critical system calls. AFLGo can generate inputs that actually show that this is indeed no false positive.
+- **information flow detection** by setting sensitive sources and sinks as targets. To expose data leakage vulnerabilities, a directed fuzzer can be used to generate such executions efficiently.
+- **crash reproduction** by setting method calls in the stack trace as targets. When in-field crashes are reported, only the stack trace and some environmental parameters are sent to the in-house development team. AFLGo could help the in-house team to swiftly reproduce these crashes.
+
+AFLGo is based on [AFL](http://lcamtuf.coredump.cx/afl/) from Michał Zaleski <[lcamtuf@coredump.cx](mailto:lcamtuf@coredump.cx)>. Checkout the project [awesome-directed-fuzzing](https://github.com/strongcourage/awesome-directed-fuzzing) for related work on directed greybox/whitebox fuzzing.
+
+# What changed in this fork
+
+The backend is now **AFL++ v5.03c** instead of vanilla AFL 2.57b (frozen since 2018).
+All directed-fuzzing mechanics are preserved:
+
+- Basic-block distance instrumentation and the SHM accumulator slots
+  (total distance at `MAP_SIZE`, hit count at `MAP_SIZE + 8`).
+- The annealing-based power schedule (`-z exp`) and the time-to-exploitation
+  parameter (`-c`).
+- The call-graph and control-flow-graph distance calculators.
+
+The instrumentation pass uses the modern LLVM Pass Manager API
+(`PassInfoMixin` + `-fpass-plugin`). It builds with LLVM 14 through 23
+(tested with 18 and 23). Call graphs and CFGs are emitted by the pass at
+compile time, so the old LTO + Gold linker + `save-temps` workflow is gone.
+
+Layout:
+
+| Path         | Content                                                            |
+|--------------|--------------------------------------------------------------------|
+| `afl/`       | Vendored AFL++ v5.03c (see `afl/AFLGO-VENDOR.txt`) + AFLGo patches  |
+| `instrument/`| LLVM pass plugin, `aflgo-clang` wrapper, runtime object             |
+| `distance/`  | Distance calculator and generation scripts                          |
+| `examples/`  | Real-world fuzzing scripts + `directed-smoke.sh` self-test          |
+
+Backend patches are gated behind `-DAFLGO_IMPL=1` (set in `afl/GNUmakefile`).
+The upstream code paths stay intact under `#else`, which makes rebasing onto
+newer AFL++ releases straightforward. Patched files: `GNUmakefile`,
+`include/config.h`, `include/afl-fuzz.h`, `src/afl-fuzz-state.c`,
+`src/afl-sharedmem.c`, `src/afl-forkserver.c`, `src/afl-fuzz.c`,
+`src/afl-fuzz-bitmap.c`, `src/afl-fuzz-queue.c`.
+
+The target runtime keeps the AFL 2.57b fork-server model. AFL++ supports this
+model ("Old fork server model is used by the target, this still works though"),
+so no runtime protocol changes were needed.
 
 # Getting Started
-Let's get started with building AFLGo (on Ubuntu 20.04) and fuzz the target libxml2:
+
+Build everything and run the self-contained pipeline test:
+
 ```bash
-git clone https://github.com/aflgo/aflgo.git
-cd aflgo
+git clone <this-repo> aflgo && cd aflgo
 export AFLGO=$PWD
 
-# Build AFLGo
-sudo ./build.sh
+sudo ./build.sh          # installs deps if needed, builds backend + instrumenter + calculator
 
 # When you fuzz for the very first time...
 sudo sh -c 'echo core > /proc/sys/kernel/core_pattern'
 
-# Fuzz the target libxml2
-cd examples
-./libxml2-ef709ce2.sh
+# End-to-end smoke test (tiny target, ~2 minutes, no network):
+./examples/directed-smoke.sh
 ```
-See the detailed steps discussed below.
 
-# Integration into OSS-Fuzz
-The easiest way to use AFLGo is as patch testing tool in OSS-Fuzz. Here is our integration:
-* https://github.com/aflgo/oss-fuzz
+Then fuzz a real target:
+
+```bash
+cd examples
+./libxml2-ef709ce2.sh    # or any other example script
+```
+
+# Requirements
+
+- clang + llvm-config (LLVM 14-23; tested with 18 and 23)
+- Boost (headers + program_options) for `distance.bin`
+- cmake, make, python3
+- No Gold linker plugin, no LTO save-temps, no LLVM source build
+
+Set `LLVM_CONFIG=/path/to/llvm-config` before running `build.sh` to pick a
+specific toolchain.
 
 # Environment Variables
-* **AFLGO_INST_RATIO** -- The proportion of basic blocks instrumented with distance values (default: 100).
-* **AFLGO_SELECTIVE** -- Add AFL-trampoline only to basic blocks with distance values? (default: off).
-* **AFLGO_PROFILER_FILE** -- When CFG-tracing is enabled, the data will be stored here. (See `instrument/README.md`)
+
+- **AFLGO_INST_RATIO** -- The proportion of basic blocks instrumented with distance values (default: 100).
+- **AFLGO_SELECTIVE** -- Add AFL-trampoline only to basic blocks with distance values? (default: off).
+- **AFLGO_PROFILER_FILE** -- When CFG-tracing is enabled, the data will be stored here. (See `instrument/README.md`)
+- **AFLGO_DEBUG** -- Set to 1 to make afl-fuzz print per-execution distance and energy-factor lines on stderr.
 
 # How to instrument a Binary with AFLGo
 
-You can run [AFLGo building script](./build.sh) to do everything for you instead of manually go through **step 1** to **step 3**. Be careful in these steps we would download, build and install LLVM 11.0.0 from source, which may have unexpected impacts on compiler toolchain in current system.
+Steps 4 to 8 below use [libxml2](http://xmlsoft.org/) as an example. You can
+also run the [libxml2 fuzzing script](examples/libxml2-ef709ce2.sh).
 
-For **step 4** to **step 8**, we are going to take <a href="http://xmlsoft.org/" target="_blank">libxml2</a> as an example. You can also equivalently run [libxml2 fuzzing script](./examples/libxml2-ef709ce2.sh) instead.
+Before you start, set `AFLGO` to this repository root:
 
-Before we start, make sure that source code tree of AFLGo is ready and we are in its root. Then set the environment variable `AFLGO` to it, which will be used in later steps. For example,
 ```bash
-git clone https://github.com/aflgo/aflgo.git
-cd aflgo
 export AFLGO=$PWD
 ```
 
-1) Install <a href="https://releases.llvm.org/11.0.0/docs/CMake.html" target="_blank">LLVM</a> **11.0.0** with <a href="http://llvm.org/docs/GoldPlugin.html" target="_blank">Gold</a>-plugin. Then make sure that the following commands successfully executed:
-   ```bash
-   # Install LLVMgold into bfd-plugins
-   mkdir /usr/lib/bfd-plugins
-   cp /usr/local/lib/libLTO.so /usr/lib/bfd-plugins
-   cp /usr/local/lib/LLVMgold.so /usr/lib/bfd-plugins
-   ```
+1. Build AFLGo (see Getting Started above). This replaces the old manual
+   LLVM 11 source build.
 
-2) Install other prerequisite
-   ```bash
-   sudo apt-get update
-   sudo apt-get install python3
-   sudo apt-get install python3-dev
-   sudo apt-get install python3-pip
-   sudo apt-get install pkg-config
-   sudo apt-get install autoconf
-   sudo apt-get install automake
-   sudo apt-get install libtool-bin
-   sudo apt-get install gawk
-   sudo apt-get install libboost-all-dev  # boost is not required if you use gen_distance_orig.sh in step 7
-   python3 -m pip install networkx  # May vary by different python versions, see the case statement in build.sh
-   python3 -m pip install pydot
-   python3 -m pip install pydotplus
-   ```
+2. Download subject [libxml2](http://xmlsoft.org/):
 
-3) Compile AFLGo fuzzer, LLVM-instrumentation pass and the distance calculator
    ```bash
-   export CXX=`which clang++`
-   export CC=`which clang`
-   export LLVM_CONFIG=`which llvm-config`
-
-   pushd afl-2.57b; make clean all; popd;
-   pushd instrument; make clean all; popd;
-   pushd distance/distance_calculator; cmake ./; cmake --build ./; popd;
-   ```
-
-4) Download subject <a href="http://xmlsoft.org/" target="_blank">libxml2</a>.
-   ```bash
-   # Clone subject repository
    git clone https://gitlab.gnome.org/GNOME/libxml2
    export SUBJECT=$PWD/libxml2
    ```
 
-5) Set targets (e.g., changed statements in commit <a href="https://git.gnome.org/browse/libxml2/commit/?id=ef709ce2" target="_blank">ef709ce2</a>). Writes `BBtargets.txt`.
+3. Set targets (e.g., changed statements in commit `ef709ce2`). Writes `BBtargets.txt`:
+
    ```bash
-   # Setup directory containing all temporary files
-   mkdir temp
-   export TMP_DIR=$PWD/temp
+   mkdir temp && export TMP_DIR=$PWD/temp
 
-   # Download commit-analysis tool
    wget https://raw.githubusercontent.com/jay/showlinenum/develop/showlinenum.awk
-   chmod +x showlinenum.awk
-   mv showlinenum.awk $TMP_DIR
+   chmod +x showlinenum.awk && mv showlinenum.awk $TMP_DIR
 
-   # Generate BBtargets from commit ef709ce2
    pushd $SUBJECT
      git checkout ef709ce2
      git diff -U0 HEAD^ HEAD > $TMP_DIR/commit.diff
    popd
-   cat $TMP_DIR/commit.diff |  $TMP_DIR/showlinenum.awk show_header=0 path=1 | grep -e "\.[ch]:[0-9]*:+" -e "\.cpp:[0-9]*:+" -e "\.cc:[0-9]*:+" | cut -d+ -f1 | rev | cut -c2- | rev > $TMP_DIR/BBtargets.txt
+   cat $TMP_DIR/commit.diff | $TMP_DIR/showlinenum.awk show_header=0 path=1 | grep -e "\.[ch]:[0-9]*:+" -e "\.cpp:[0-9]*:+" -e "\.cc:[0-9]*:+" | cut -d+ -f1 | rev | cut -c2- | rev > $TMP_DIR/BBtargets.txt
 
-   # Print extracted targets. 
-   echo "Targets:"
-   cat $TMP_DIR/BBtargets.txt
+   echo "Targets:" && cat $TMP_DIR/BBtargets.txt
    ```
+
    **Note**: If there are no targets, there is nothing to instrument!
 
-6) Generate CG and intra-procedural CFGs from the subject.
+4. Generate call graphs and intra-procedural CFGs (preprocessing build):
+
    ```bash
-   # Set aflgo-instrumenter
    export CC=$AFLGO/instrument/aflgo-clang
    export CXX=$AFLGO/instrument/aflgo-clang++
-   
-   # Set aflgo-instrumentation flags
+
    export COPY_CFLAGS=$CFLAGS
    export COPY_CXXFLAGS=$CXXFLAGS
-   export ADDITIONAL="-targets=$TMP_DIR/BBtargets.txt -outdir=$TMP_DIR -flto -fuse-ld=gold -Wl,-plugin-opt=save-temps"
+   export ADDITIONAL="-targets=$TMP_DIR/BBtargets.txt -outdir=$TMP_DIR"
    export CFLAGS="$CFLAGS $ADDITIONAL"
    export CXXFLAGS="$CXXFLAGS $ADDITIONAL"
-   
-   # Build libxml2 (in order to generate CG and CFGs).
-   # Meanwhile go have a coffee ☕️
+
    export LDFLAGS=-lpthread
    pushd $SUBJECT
      ./autogen.sh
@@ -142,77 +149,116 @@ export AFLGO=$PWD
      make xmllint
    popd
    ```
-   You can test whether CG/CFG extraction was successful with
+
+   The pass writes `BBnames.txt`, `BBcalls.txt`, `Fnames.txt`, `Ftargets.txt`
+   and `dot-files/` (per-function `cfg.*.dot` + per-module `cg-*.dot`) into
+   `$TMP_DIR`. Check the extraction:
+
    ```bash
    $SUBJECT/xmllint --valid --recover $SUBJECT/test/dtd3
-   ls $TMP_DIR/dot-files
-   echo "Function targets"
+   ls $TMP_DIR/dot-files | head
    cat $TMP_DIR/Ftargets.txt
    ```
-   **Note**:
-    - If the linker (CCLD) complains that you should run `ranlib`, make sure that `libLTO.so` and `LLVMgold.so` (from <u>Install LLVM 11.0.0 with Gold-plugin</u> in step 1) can be found in `/usr/lib/bfd-plugins`.
-    - If the compiler crashes, there is some problem with LLVM not supporting our instrumentation (*afl-llvm-pass.so.cc:540-577*). LLVM has changed the instrumentation-API very often :( You can check LLVM-version, fix problem, and prepare pull request.
-    - You can speed up the compilation with a parallel build. However, this may impact which BBs are identified as targets. See https://github.com/aflgo/aflgo/issues/41.
 
-7) Generate distance file.
-   Firstly we need to clean up `BBnames.txt` and `BBcalls.txt`, otherwise `distance_calculator` may fail. This is necessary for any subjects, not only for *libxml2*.
+5. Generate the distance file. First clean up `BBnames.txt` and `BBcalls.txt`:
+
    ```bash
-   # Clean up
-   cat $TMP_DIR/BBnames.txt | grep -v "^$"| rev | cut -d: -f2- | rev | sort | uniq > $TMP_DIR/BBnames2.txt && mv $TMP_DIR/BBnames2.txt $TMP_DIR/BBnames.txt
-   
-   cat $TMP_DIR/BBcalls.txt | grep -Ev "^[^,]*$|^([^,]*,){2,}[^,]*$"| sort | uniq > $TMP_DIR/BBcalls2.txt && mv $TMP_DIR/BBcalls2.txt $TMP_DIR/BBcalls.txt
+   cat $TMP_DIR/BBnames.txt | grep -v "^$" | rev | cut -d: -f2- | rev | sort | uniq > $TMP_DIR/BBnames2.txt && mv $TMP_DIR/BBnames2.txt $TMP_DIR/BBnames.txt
+   cat $TMP_DIR/BBcalls.txt | grep -Ev "^[^,]*$|^([^,]*,){2,}[^,]*$" | sort | uniq > $TMP_DIR/BBcalls2.txt && mv $TMP_DIR/BBcalls2.txt $TMP_DIR/BBcalls.txt
    ```
-   Then start to generate (this may take a while):
+
+   Then compute distances (this may take a while):
+
    ```bash
-   # Generate distance ☕️
-   # $AFLGO/distance/gen_distance_orig.sh is the original, but significantly slower, version
-   
-   $AFLGO/distance/gen_distance_fast.py $SUBJECT $TMP_DIR xmllint
+   $AFLGO/distance/gen_distance_fast.py $TMP_DIR
    ```
-   After that you can check the generated distance file with
+
+   The script merges the per-module call graphs into `callgraph.dot`, runs
+   `distance.bin` over the call graph and every CFG, and writes
+   `$TMP_DIR/distance.cfg.txt`. Check it:
+
    ```bash
-   echo "Distance values:"
    head -n5 $TMP_DIR/distance.cfg.txt
-   echo "..."
    tail -n5 $TMP_DIR/distance.cfg.txt
    ```
-   **Note**: If `distance.cfg.txt` is empty, there was some problem computing the CG-level and BB-level target distance. See `$TMP_DIR/step*.log`.
 
-8) Instrument the subject
+   **Note**: If `distance.cfg.txt` is empty, see `$TMP_DIR/step*.log`.
+   The old `gen_distance_orig.sh` needs `opt -dot-callgraph`, which LLVM 17+
+   removed; use the script above. Add `-p` to use `distance.py` instead of
+   `distance.bin` (needs python networkx + pydot).
+
+6. Instrument the subject with distances:
+
    ```bash
    export CFLAGS="$COPY_CFLAGS -distance=$TMP_DIR/distance.cfg.txt"
    export CXXFLAGS="$COPY_CXXFLAGS -distance=$TMP_DIR/distance.cfg.txt"
 
-   # Clean and build subject with distance instrumentation ☕️
    pushd $SUBJECT
      make clean
      ./configure --disable-shared
      make xmllint
    popd
    ```
-   If your compilation crashes in this step, have a look at Issue [#4](https://github.com/aflgo/aflgo/issues/4#issuecomment-333947041).
 
 # How to fuzz the instrumented binary
-* We set the exponential annealing-based power schedule (`-z exp`).
-* We set the time-to-exploitation to 45min (`-c 45m`), assuming the fuzzer is run for about an hour.
 
-(Still take the previous libxml2 as an example)
 ```bash
-# Construct seed corpus
 mkdir in
 cp -r $SUBJECT/test/dtd* in
 cp $SUBJECT/test/dtds/* in
 
-$AFLGO/afl-2.57b/afl-fuzz -S ef709ce2 -z exp -c 45m -i in -o out $SUBJECT/xmllint --valid --recover @@
+$AFLGO/afl/afl-fuzz -S ef709ce2 -z exp -c 45m -i in -o out -- $SUBJECT/xmllint --valid --recover @@
 ```
-* **Tipp**: Concurrently fuzz the most recent version as master with classical AFL :)
+
+Directed-mode options (added by AFLGo, on top of AFL++ v5):
+
+| Option        | Meaning                                                                 |
+|---------------|-------------------------------------------------------------------------|
+| `-z sched`    | Cooling schedule: `exp` (default), `log`, `lin`, `quad`. Upstream AFL++ uses `-z` for "skip deterministic"; here that moved to `-q`. |
+| `-c <time>`   | Time-to-exploitation (default `10m`). Upstream AFL++ uses `-c` for CmpLog; here that moved to `-k`. |
+| `-k <path>`   | CmpLog binary (AFL++ feature, preserved).                                |
+| `-q`          | Skip the deterministic stage.                                            |
+
+The energy factor for each queued input follows the AFLGo paper: inputs close
+to a target get boosted (`factor > 1`) and far inputs get suppressed, with the
+cooling schedule annealing the influence over time (tracked via
+`-c`). Set `AFLGO_DEBUG=1` to see per-execution distance traces on stderr.
+
+**Tipp**: Concurrently fuzz the most recent version as master with classical AFL++:
+
 ```bash
 $AFL/afl-fuzz -M master -i in -o out $MASTER/xmllint --valid --recover @@
 ```
-* Run more [fuzzing scripts](./examples) of various real programs like *Binutils*, *jasper*, *lrzip*, *libming* and *DARPA CGC*. Those scripts haven't contained any dependencies installing steps yet. So it's recommended that see READMEs of those projects first to check their requirements.
 
-## Contributors
+- Run more [fuzzing scripts](examples) of various real programs like *Binutils*, *jasper*, *lrzip*, *libming* and *DARPA CGC*. Those scripts don't install dependencies yet. Check the READMEs of those projects first.
+- `examples/directed-smoke.sh` tests the whole pipeline on a tiny built-in target. It needs no network access.
 
-<a href="https://github.com/aflgo/aflgo/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=aflgo/aflgo" />
-</a>
+# Technical notes: distance plumbing
+
+The instrumentation pass adds, per instrumented basic block, accumulators in
+the shared fuzzing map right after the coverage bitmap:
+
+```
+[0 .. MAP_SIZE)              coverage bitmap (AFL++ semantics unchanged)
+[MAP_SIZE .. MAP_SIZE+8)     total distance of executed BBs (sum over hits)
+[MAP_SIZE+8 .. MAP_SIZE+16)  hit counter
+```
+
+`afl_shm_init()` enlarges every allocation by 16 bytes, and the fork server
+clears `MAP_SIZE + 16` bytes before each run. The fuzzer computes
+`cur_distance = total / count` in `has_new_bits()`, stores it per queue entry,
+and applies the AFLGo power schedule in `calculate_score()`.
+
+# Integration into OSS-Fuzz
+
+The easiest way to use AFLGo is as patch testing tool in OSS-Fuzz. Here is our integration:
+
+- [https://github.com/aflgo/oss-fuzz](https://github.com/aflgo/oss-fuzz)
+
+# Contributors
+
+![](https://camo.githubusercontent.com/27b27f5e6a98f049cde5c28f8ceb5abbddba1389d322cdfeb90866f9d77de785/68747470733a2f2f6769746875622e636f6d2f61666c676f2f61666c676f2f6772617068732f636f6e7472696275746f72732f)
+
+AFLGo was developed by the FLIPPA / CISPA Helmstadt University group.
+This AFL++ backend port modernizes the LLVM instrumentation and fuzzer
+integration while preserving the original directed-fuzzing technique.

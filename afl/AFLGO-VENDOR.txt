@@ -1,0 +1,4 @@
+dbaf11913c1b2702dee5b4d3dcfffd52f1defe50 (AFL++ v5.03c, stable branch)
+
+Removed from vendor tree (optional, huge nested repos): qemu_bridge/qemu-libafl-bridge,
+qemu_mode/qemuafl. Re-fetch from upstream AFL++ if QEMU mode is ever needed.

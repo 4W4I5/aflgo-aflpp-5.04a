@@ -1,5 +1,5 @@
 /*
-   aflgo - LLVM instrumentation pass
+   aflgo - LLVM instrumentation pass (new PassManager)
    ---------------------------------
 
    Copyright 2015, 2016 Google Inc. All rights reserved.
@@ -10,12 +10,17 @@
 
      http://www.apache.org/licenses/LICENSE-2.0
 
- */
+   Ported from the legacy ModulePass / RegisterStandardPasses interface to
+   the LLVM new PassManager pass-plugin API (PassBuilder). Requires clang /
+   LLVM >= 14; works with typed and opaque pointers (>= 15).
+
+*/
 
 #define AFL_LLVM_PASS
 
-#include "../afl-2.57b/config.h"
-#include "../afl-2.57b/debug.h"
+#include "../afl/include/config.h"
+#include "../afl/include/debug.h"
+#include "../afl/include/types.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,27 +36,32 @@
 #include <fcntl.h>
 
 #include "llvm/ADT/Statistic.h"
+#include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/IRBuilder.h"
-#include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PassManager.h"
+#include "llvm/Passes/PassBuilder.h"
+/* LLVM 23 moved this header; keep both locations working (same pattern as
+   AFL++'s own instrumentation passes). */
+#if defined(__has_include) && __has_include("llvm/Plugins/PassPlugin.h")
+#include "llvm/Plugins/PassPlugin.h"
+#else
+#include "llvm/Passes/PassPlugin.h"
+#endif
 #include "llvm/Support/Debug.h"
-#include "llvm/Transforms/IPO/PassManagerBuilder.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
-#include "llvm/Analysis/CFGPrinter.h"
 
-#if defined(LLVM34)
-#include "llvm/DebugInfo.h"
-#else
-#include "llvm/IR/DebugInfo.h"
-#endif
-
-#if defined(LLVM34) || defined(LLVM35) || defined(LLVM36)
-#define LLVM_OLD_DEBUG_API
-#endif
+#include <cctype>
+#include <map>
+#include <set>
 
 using namespace llvm;
+
+#ifndef AFLGO_VERSION
+#define AFLGO_VERSION "dev"
+#endif
 
 cl::opt<std::string> DistanceFile(
     "distance",
@@ -69,82 +79,23 @@ cl::opt<std::string> OutDirectory(
     cl::desc("Output directory where Ftargets.txt, Fnames.txt, and BBnames.txt are generated."),
     cl::value_desc("outdir"));
 
-namespace llvm {
-
-template<>
-struct DOTGraphTraits<Function*> : public DefaultDOTGraphTraits {
-  DOTGraphTraits(bool isSimple=true) : DefaultDOTGraphTraits(isSimple) {}
-
-  static std::string getGraphName(Function *F) {
-    return "CFG for '" + F->getName().str() + "' function";
-  }
-
-  std::string getNodeLabel(BasicBlock *Node, Function *Graph) {
-    if (!Node->getName().empty()) {
-      return Node->getName().str();
-    }
-
-    std::string Str;
-    raw_string_ostream OS(Str);
-
-    Node->printAsOperand(OS, false);
-    return OS.str();
-  }
-};
-
-} // namespace llvm
-
 namespace {
 
-  class AFLCoverage : public ModulePass {
-
-    public:
-
-      static char ID;
-      AFLCoverage() : ModulePass(ID) { }
-
-      bool runOnModule(Module &M) override;
-
-      // StringRef getPassName() const override {
-      //  return "American Fuzzy Lop Instrumentation";
-      // }
-
-  };
-
-}
-
-char AFLCoverage::ID = 0;
-
+/* Modern debug-info API: DILocation comes straight from the instruction. */
 static void getDebugLoc(const Instruction *I, std::string &Filename,
                         unsigned &Line) {
-#ifdef LLVM_OLD_DEBUG_API
-  DebugLoc Loc = I->getDebugLoc();
-  if (!Loc.isUnknown()) {
-    DILocation cDILoc(Loc.getAsMDNode(M.getContext()));
-    DILocation oDILoc = cDILoc.getOrigLocation();
-
-    Line = oDILoc.getLineNumber();
-    Filename = oDILoc.getFilename().str();
-
-    if (filename.empty()) {
-      Line = cDILoc.getLineNumber();
-      Filename = cDILoc.getFilename().str();
-    }
-  }
-#else
-  if (DILocation *Loc = I->getDebugLoc()) {
+  if (const DILocation *Loc = I->getDebugLoc()) {
     Line = Loc->getLine();
     Filename = Loc->getFilename().str();
 
     if (Filename.empty()) {
-      DILocation *oDILoc = Loc->getInlinedAt();
-      if (oDILoc) {
-        Line = oDILoc->getLine();
-        Filename = oDILoc->getFilename().str();
+      const DILocation *oDLoc = Loc->getInlinedAt();
+      if (oDLoc) {
+        Line = oDLoc->getLine();
+        Filename = oDLoc->getFilename().str();
       }
     }
   }
-#endif /* LLVM_OLD_DEBUG_API */
 }
 
 static bool isBlacklisted(const Function *F) {
@@ -160,7 +111,7 @@ static bool isBlacklisted(const Function *F) {
   };
 
   for (auto const &BlacklistFunc : Blacklist) {
-    if (F->getName().startswith(BlacklistFunc)) {
+    if (F->getName().starts_with(BlacklistFunc)) {
       return true;
     }
   }
@@ -168,28 +119,160 @@ static bool isBlacklisted(const Function *F) {
   return false;
 }
 
-bool AFLCoverage::runOnModule(Module &M) {
+/* Emit a function's CFG as graphviz DOT. Node labels are brace-wrapped
+   ("{file.c:58:}") because the distance calculator matches nodes by that
+   pattern. This replaces llvm::WriteGraph, whose signature and output
+   format changed across LLVM releases. BB names come from the caller's map:
+   setName() behavior varies across LLVM releases, so we never read them
+   back from the IR. */
+static void writeCfgDot(raw_fd_ostream &OS, Function &F,
+                        const std::map<BasicBlock *, std::string> &BBNames) {
+
+  OS << "digraph \"CFG for '" << F.getName().str() << "' function\"\n{\n";
+
+  std::map<BasicBlock *, unsigned> ids;
+  unsigned idx = 0;
+  for (auto &BB : F) ids[&BB] = idx++;
+
+  auto escaped = [](StringRef S) {
+    std::string Out;
+    for (char C : S.str()) {
+      if (C == '"' || C == '\\') Out += '\\';
+      Out += C;
+    }
+    return Out;
+  };
+
+  for (auto &BB : F) {
+
+    auto It = BBNames.find(&BB);
+    std::string Label = (It != BBNames.end()) ? It->second : std::string();
+
+    if (Label.empty())
+      Label = "Node" + std::to_string(ids[&BB]);
+
+    OS << "  N" << ids[&BB] << " [label=\"{" << escaped(Label)
+       << "}\", shape=ellipse];\n";
+  }
+
+  for (auto &BB : F) {
+    for (auto SI = succ_begin(&BB), SE = succ_end(&BB); SI != SE; ++SI)
+      if (*SI)
+        OS << "  N" << ids[&BB] << " -> N" << ids[*SI] << ";\n";
+  }
+
+  OS << "}\n";
+}
+
+/* Per-module call graph: direct calls between the functions of one
+   translation unit. Node names are function names, labels brace-wrapped
+   ("{name}") to match the distance calculator's CG pattern. gen_distance_
+   fast.py merges the cg-*.dot files into one callgraph.dot; this replaces
+   'opt -dot-callgraph', whose legacy driver flag was removed in LLVM 17+. */
+static void writeCallGraphDot(Module &M, const std::string &DotFilesDir) {
+
+  std::string ModuleID = M.getModuleIdentifier();
+
+  /* Sanitize the module ID and append a short FNV hash so that files with
+     the same basename in different directories stay distinct. */
+  std::string Safe;
+  for (char C : ModuleID)
+    Safe += (isalnum((unsigned char)C) || C == '.' || C == '-' || C == '_')
+                ? C : '_';
+
+  unsigned H = 2166136261u;
+  for (char C : ModuleID) {
+    H ^= (unsigned char)C;
+    H *= 16777619u;
+  }
+
+  char HashBuf[16];
+  snprintf(HashBuf, sizeof(HashBuf), "%08x", H);
+
+  std::string CGName = DotFilesDir + "/cg-" + Safe + "-" + HashBuf + ".dot";
+
+  std::ofstream CG(CGName, std::ofstream::out | std::ofstream::trunc);
+
+  if (!CG.is_open()) {
+    WARNF("Could not write call graph %s.", CGName.c_str());
+    return;
+  }
+
+  std::set<std::string> Nodes, Edges;
+
+  for (auto &F : M) {
+
+    if (isBlacklisted(&F)) continue;
+
+    Nodes.insert(F.getName().str());
+
+    for (auto &BB : F) {
+      for (auto &I : BB) {
+        auto *C = dyn_cast<CallInst>(&I);
+        if (!C) continue;
+        auto *CalledF = C->getCalledFunction();
+        if (!CalledF || isBlacklisted(CalledF)) continue;
+        /* Include callees that are not defined in this module: the
+           cross-TU merge unions them with their real definitions. */
+        Nodes.insert(CalledF->getName().str());
+        Edges.insert(F.getName().str() + " -> " + CalledF->getName().str());
+      }
+    }
+  }
+
+  /* The distance calculator detects call graphs by the graph-level
+     label="Call graph" attribute (it maps that attribute to boost's
+     graph_name property), so emit it as the first body line. */
+  CG << "digraph \"Call graph\"\n{\nlabel=\"Call graph\"\n";
+
+  for (auto &N : Nodes)
+    CG << "  \"" << N << "\" [label=\"{" << N << "}\", shape=ellipse];\n";
+
+  for (auto &E : Edges) {
+    std::string::size_type Pos = E.find(" -> ");
+    CG << "  \"" << E.substr(0, Pos) << "\" -> \"" << E.substr(Pos + 4)
+       << "\";\n";
+  }
+
+  CG << "}\n";
+}
+
+/* Option resolution: environment first (set by aflgo-clang), then cl::opt. */
+static std::string envOrDefault(const char *name,
+                                const cl::opt<std::string> &O) {
+  if (const char *E = getenv(name))
+    if (*E) return E;
+  return O.getValue();
+}
+
+struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
+
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+
+  const std::string TargetsPath  = envOrDefault("AFLGO_TARGETS_FILE", TargetsFile);
+  const std::string DistancePath = envOrDefault("AFLGO_DISTANCE_FILE", DistanceFile);
+  const std::string OutDir       = envOrDefault("AFLGO_OUTDIR", OutDirectory);
 
   bool is_aflgo = false;
   bool is_aflgo_preprocessing = false;
 
-  if (!TargetsFile.empty() && !DistanceFile.empty()) {
+  if (!TargetsPath.empty() && !DistancePath.empty()) {
     FATAL("Cannot specify both '-targets' and '-distance'!");
-    return false;
+    return PreservedAnalyses::all();
   }
 
   std::list<std::string> targets;
   std::map<std::string, int> bb_to_dis;
   std::vector<std::string> basic_blocks;
 
-  if (!TargetsFile.empty()) {
+  if (!TargetsPath.empty()) {
 
-    if (OutDirectory.empty()) {
+    if (OutDir.empty()) {
       FATAL("Provide output directory '-outdir <directory>'");
-      return false;
+      return PreservedAnalyses::all();
     }
 
-    std::ifstream targetsfile(TargetsFile);
+    std::ifstream targetsfile(TargetsPath);
     std::string line;
     while (std::getline(targetsfile, line))
       targets.push_back(line);
@@ -197,9 +280,9 @@ bool AFLCoverage::runOnModule(Module &M) {
 
     is_aflgo_preprocessing = true;
 
-  } else if (!DistanceFile.empty()) {
+  } else if (!DistancePath.empty()) {
 
-    std::ifstream cf(DistanceFile);
+    std::ifstream cf(DistancePath);
     if (cf.is_open()) {
 
       std::string line;
@@ -218,8 +301,8 @@ bool AFLCoverage::runOnModule(Module &M) {
       is_aflgo = true;
 
     } else {
-      FATAL("Unable to find %s.", DistanceFile.c_str());
-      return false;
+      FATAL("Unable to find %s.", DistancePath.c_str());
+      return PreservedAnalyses::all();
     }
 
   }
@@ -231,10 +314,10 @@ bool AFLCoverage::runOnModule(Module &M) {
   if (isatty(2) && !getenv("AFL_QUIET")) {
 
     if (is_aflgo || is_aflgo_preprocessing)
-      SAYF(cCYA "aflgo-llvm-pass (yeah!) " cBRI VERSION cRST " (%s mode)\n",
+      SAYF(cCYA "aflgo-llvm-pass (yeah!) " cBRI AFLGO_VERSION cRST " (%s mode)\n",
            (is_aflgo_preprocessing ? "preprocessing" : "distance instrumentation"));
     else
-      SAYF(cCYA "afl-llvm-pass " cBRI VERSION cRST " by <lszekeres@google.com>\n");
+      SAYF(cCYA "afl-llvm-pass " cBRI AFLGO_VERSION cRST " by <lszekeres@google.com>\n");
 
 
   } else be_quiet = 1;
@@ -276,16 +359,24 @@ bool AFLCoverage::runOnModule(Module &M) {
 
   if (is_aflgo_preprocessing) {
 
-    std::ofstream bbnames(OutDirectory + "/BBnames.txt", std::ofstream::out | std::ofstream::app);
-    std::ofstream bbcalls(OutDirectory + "/BBcalls.txt", std::ofstream::out | std::ofstream::app);
-    std::ofstream fnames(OutDirectory + "/Fnames.txt", std::ofstream::out | std::ofstream::app);
-    std::ofstream ftargets(OutDirectory + "/Ftargets.txt", std::ofstream::out | std::ofstream::app);
+    std::ofstream bbnames(OutDir + "/BBnames.txt", std::ofstream::out | std::ofstream::app);
+    std::ofstream bbcalls(OutDir + "/BBcalls.txt", std::ofstream::out | std::ofstream::app);
+    std::ofstream fnames(OutDir + "/Fnames.txt", std::ofstream::out | std::ofstream::app);
+    std::ofstream ftargets(OutDir + "/Ftargets.txt", std::ofstream::out | std::ofstream::app);
 
     /* Create dot-files directory */
-    std::string dotfiles(OutDirectory + "/dot-files");
+    std::string dotfiles(OutDir + "/dot-files");
     if (sys::fs::create_directory(dotfiles)) {
       FATAL("Could not create directory %s.", dotfiles.c_str());
     }
+
+    /* Emit this module's call graph; gen_distance_fast.py merges the
+       per-module cg-*.dot files into callgraph.dot. */
+    writeCallGraphDot(M, dotfiles);
+
+    /* file:line identifier per basic block, for BBnames.txt and the CFG
+       dot-files. Source of truth for the writer below. */
+    std::map<BasicBlock *, std::string> BBNames;
 
     for (auto &F : M) {
 
@@ -350,17 +441,13 @@ bool AFLCoverage::runOnModule(Module &M) {
 
         if (!bb_name.empty()) {
 
+          /* Record the file:line identifier used by the distance calculator.
+             setName() is kept for anything else that reads BB names, but its
+             effect varies across LLVM releases, so the map is authoritative. */
           BB.setName(bb_name + ":");
-          if (!BB.hasName()) {
-            std::string newname = bb_name + ":";
-            Twine t(newname);
-            SmallString<256> NameData;
-            StringRef NameRef = t.toStringRef(NameData);
-            MallocAllocator Allocator;
-            BB.setValueName(ValueName::Create(NameRef, Allocator));
-          }
+          BBNames[&BB] = bb_name + ":";
 
-          bbnames << BB.getName().str() << "\n";
+          bbnames << BBNames[&BB] << "\n";
           has_BBs = true;
 
 #ifdef AFLGO_TRACING
@@ -383,9 +470,9 @@ bool AFLCoverage::runOnModule(Module &M) {
         /* Print CFG */
         std::string cfgFileName = dotfiles + "/cfg." + funcName + ".dot";
         std::error_code EC;
-        raw_fd_ostream cfgFile(cfgFileName, EC, sys::fs::F_None);
+        raw_fd_ostream cfgFile(cfgFileName, EC, sys::fs::OF_None);
         if (!EC) {
-          WriteGraph(cfgFile, &F, true);
+          writeCfgDot(cfgFile, F, BBNames);
         }
 
         if (is_target)
@@ -484,30 +571,34 @@ bool AFLCoverage::runOnModule(Module &M) {
 
         /* Load prev_loc */
 
-        LoadInst *PrevLoc = IRB.CreateLoad(AFLPrevLoc);
-        PrevLoc->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, None));
+        LoadInst *PrevLoc = IRB.CreateLoad(Int32Ty, AFLPrevLoc);
+        PrevLoc->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
         Value *PrevLocCasted = IRB.CreateZExt(PrevLoc, IRB.getInt32Ty());
 
         /* Load SHM pointer */
 
-        LoadInst *MapPtr = IRB.CreateLoad(AFLMapPtr);
-        MapPtr->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, None));
+        LoadInst *MapPtr = IRB.CreateLoad(PointerType::get(Int8Ty, 0), AFLMapPtr);
+        MapPtr->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
+
+        /* Typed GEP form: i8 base + index, same byte-offset semantics as the
+           old single-index CreateGEP(MapPtr, idx). */
+
         Value *MapPtrIdx =
-            IRB.CreateGEP(MapPtr, IRB.CreateXor(PrevLocCasted, CurLoc));
+            IRB.CreateGEP(Int8Ty, MapPtr, {IRB.CreateXor(PrevLocCasted, CurLoc)});
 
         /* Update bitmap */
 
-        LoadInst *Counter = IRB.CreateLoad(MapPtrIdx);
-        Counter->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, None));
+        LoadInst *Counter = IRB.CreateLoad(Int8Ty, MapPtrIdx);
+        Counter->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
         Value *Incr = IRB.CreateAdd(Counter, ConstantInt::get(Int8Ty, 1));
         IRB.CreateStore(Incr, MapPtrIdx)
-           ->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, None));
+           ->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
 
         /* Set prev_loc to cur_loc >> 1 */
 
         StoreInst *Store =
             IRB.CreateStore(ConstantInt::get(Int32Ty, cur_loc >> 1), AFLPrevLoc);
-        Store->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, None));
+        Store->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
 
         if (distance >= 0) {
 
@@ -516,25 +607,29 @@ bool AFLCoverage::runOnModule(Module &M) {
 
           /* Add distance to shm[MAPSIZE] */
 
-          Value *MapDistPtr = IRB.CreateBitCast(
-              IRB.CreateGEP(MapPtr, MapDistLoc), LargestType->getPointerTo());
-          LoadInst *MapDist = IRB.CreateLoad(MapDistPtr);
-          MapDist->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, None));
+          Value *MapDistPtr = IRB.CreateGEP(Int8Ty, MapPtr, {MapDistLoc});
+
+          LoadInst *MapDist = IRB.CreateLoad(LargestType, MapDistPtr);
+          MapDist->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
 
           Value *IncrDist = IRB.CreateAdd(MapDist, Distance);
-          IRB.CreateStore(IncrDist, MapDistPtr)
-              ->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, None));
+
+          IRB.CreateStore(IncrDist,
+                          IRB.CreateBitCast(MapDistPtr, LargestType->getPointerTo()))
+              ->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
 
           /* Increase count at shm[MAPSIZE + (4 or 8)] */
 
-          Value *MapCntPtr = IRB.CreateBitCast(
-              IRB.CreateGEP(MapPtr, MapCntLoc), LargestType->getPointerTo());
-          LoadInst *MapCnt = IRB.CreateLoad(MapCntPtr);
-          MapCnt->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, None));
+          Value *MapCntPtr = IRB.CreateGEP(Int8Ty, MapPtr, {MapCntLoc});
+
+          LoadInst *MapCnt = IRB.CreateLoad(LargestType, MapCntPtr);
+          MapCnt->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
 
           Value *IncrCnt = IRB.CreateAdd(MapCnt, One);
-          IRB.CreateStore(IncrCnt, MapCntPtr)
-              ->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, None));
+
+          IRB.CreateStore(IncrCnt,
+                          IRB.CreateBitCast(MapCntPtr, LargestType->getPointerTo()))
+              ->setMetadata(M.getMDKindID("nosanitize"), MDNode::get(C, {}));
 
         }
 
@@ -559,21 +654,35 @@ bool AFLCoverage::runOnModule(Module &M) {
 
   }
 
-  return true;
+  /* The pass adds instrumentation code; force downstream passes to recompute
+     their analyses. */
 
+  return PreservedAnalyses::none();
+
+  }
+
+};
+
+} // namespace
+
+extern "C" ::llvm::PassPluginLibraryInfo LLVM_ATTRIBUTE_WEAK
+llvmGetPassPluginInfo() {
+
+  return {LLVM_PLUGIN_API_VERSION, "aflgo-pass", LLVM_VERSION_STRING,
+          [](PassBuilder &PB) {
+
+            /* Run at the start of every per-module pipeline. This covers all
+               optimization levels (including -O0), replacing the old
+               EP_EnabledOnOptLevel0 / EP_OptimizerLast registration. Running
+               before optimization also keeps debug info close to the source,
+               which helps the file:line target matching. */
+
+            PB.registerPipelineStartEPCallback(
+                [](ModulePassManager &MPM, OptimizationLevel) {
+
+                  MPM.addPass(AFLGoPass());
+
+                });
+
+          }};
 }
-
-
-static void registerAFLPass(const PassManagerBuilder &,
-                            legacy::PassManagerBase &PM) {
-
-  PM.add(new AFLCoverage());
-
-}
-
-
-static RegisterStandardPasses RegisterAFLPass(
-    PassManagerBuilder::EP_OptimizerLast, registerAFLPass);
-
-static RegisterStandardPasses RegisterAFLPass0(
-    PassManagerBuilder::EP_EnabledOnOptLevel0, registerAFLPass);

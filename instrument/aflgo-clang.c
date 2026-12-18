@@ -12,15 +12,19 @@
 
 #define AFL_MAIN
 
-#include "../afl-2.57b/config.h"
-#include "../afl-2.57b/types.h"
-#include "../afl-2.57b/debug.h"
-#include "../afl-2.57b/alloc-inl.h"
+#include "../afl/include/config.h"
+#include "../afl/include/types.h"
+#include "../afl/include/debug.h"
+#include "../afl/include/alloc-inl.h"
 
 #include <stdio.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef AFLGO_VERSION
+#define AFLGO_VERSION "dev"
+#endif
 
 static u8*  obj_path;               /* Path to runtime libraries         */
 static u8** cc_params;              /* Parameters passed to the real CC  */
@@ -111,10 +115,10 @@ static void edit_params(u32 argc, char** argv) {
   cc_params[cc_par_cnt++] = "-sanitizer-coverage-block-threshold=0";
 #  error AFLGO has not supported trace-pc-guard yet
 #else
-  cc_params[cc_par_cnt++] = "-Xclang";
-  cc_params[cc_par_cnt++] = "-load";
-  cc_params[cc_par_cnt++] = "-Xclang";
-  cc_params[cc_par_cnt++] = alloc_printf("%s/aflgo-pass.so", obj_path);
+  /* Modern clang (>= 14) loads pass plugins with -fpass-plugin; the old
+     '-Xclang -load -Xclang' form was replaced. */
+  cc_params[cc_par_cnt++] =
+      alloc_printf("-fpass-plugin=%s/aflgo-pass.so", obj_path);
 #endif /* ^USE_TRACE_PC */
 
   cc_params[cc_par_cnt++] = "-Qunused-arguments";
@@ -123,13 +127,38 @@ static void edit_params(u32 argc, char** argv) {
 
   if (argc == 1 && !strcmp(argv[1], "-v")) maybe_linking = 0;
 
+  u8 *pending_env = NULL;    /* env var waiting for its value (space form) */
+
   while (--argc) {
     u8* cur = *(++argv);
 
-    if (!strncmp(cur, "-distance", 9)
-        || !strncmp(cur, "-targets", 8)
-        || !strncmp(cur, "-outdir", 7))
-      cc_params[cc_par_cnt++] = "-mllvm";
+    if (pending_env) { setenv(pending_env, (char*)cur, 1); pending_env = NULL; continue; }
+
+    /* AFLGo options: forward them to aflgo-pass.so through the environment.
+       Under -fpass-plugin the plugin's cl::opt objects may not be registered
+       yet when clang parses its -mllvm arguments, so env vars are the
+       reliable channel. Both "-opt=value" and "-opt value" forms work. */
+
+    if (!strncmp(cur, "-distance", 9)) {
+      u8 *eq = (u8*)strchr((char*)cur, '=');
+      if (eq) setenv("AFLGO_DISTANCE_FILE", (char*)eq + 1, 1);
+      else    pending_env = (u8*)"AFLGO_DISTANCE_FILE";
+      continue;
+    }
+
+    if (!strncmp(cur, "-targets", 8)) {
+      u8 *eq = (u8*)strchr((char*)cur, '=');
+      if (eq) setenv("AFLGO_TARGETS_FILE", (char*)eq + 1, 1);
+      else    pending_env = (u8*)"AFLGO_TARGETS_FILE";
+      continue;
+    }
+
+    if (!strncmp(cur, "-outdir", 7)) {
+      u8 *eq = (u8*)strchr((char*)cur, '=');
+      if (eq) setenv("AFLGO_OUTDIR", (char*)eq + 1, 1);
+      else    pending_env = (u8*)"AFLGO_OUTDIR";
+      continue;
+    }
 
     if (!strcmp(cur, "-m32")) bit_mode = 32;
     if (!strcmp(cur, "-m64")) bit_mode = 64;
@@ -308,9 +337,9 @@ int main(int argc, char** argv) {
   if (isatty(2) && !getenv("AFL_QUIET")) {
 
 #ifdef USE_TRACE_PC
-    SAYF(cCYA "aflgo-compiler (yeah!) [tpcg] " cBRI VERSION  cRST "\n");
+    SAYF(cCYA "aflgo-compiler (yeah!) [tpcg] " cBRI AFLGO_VERSION  cRST "\n");
 #else
-    SAYF(cCYA "aflgo-compiler (yeah!) " cBRI VERSION  cRST "\n");
+    SAYF(cCYA "aflgo-compiler (yeah!) " cBRI AFLGO_VERSION  cRST "\n");
 #endif /* ^USE_TRACE_PC */
 
   }
