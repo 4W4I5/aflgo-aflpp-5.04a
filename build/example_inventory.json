@@ -1,0 +1,154 @@
+{
+  "repo": "/home/architect/aflgo",
+  "branch": "directed-smoke-green-20261218",
+  "commit": "c26ffe490942fc184822c9aa150c86bef83f67fb",
+  "expected_runnable_examples": 14,
+  "runnable_example_count": 15,
+  "finding": "Found 15 runnable example scripts under examples/ - one more than the expected 14. The extra script is examples/directed-smoke.sh, a self-contained directed-fuzzing smoke test added by this working tree (not part of the original upstream example set). The classic 14 (KTY_Pretty_Printer, LMS, Palindrome, cxxfilt-CVE-2016-4487, giflib-bugs-74, jasper-CVE-2015-5221, libming-CVE-2018-8807, libming-CVE-2018-8962, libxml2-ef709ce2, lrzip-CVE-2017-8846, lrzip-CVE-2018-11496, mjs-issues-57, mjs-issues-78, objdump-CVE-2017-8392) are all present. All 15 exercise both key paths: distance/gen_distance_fast.py (gen_distance) and compiler flags including -distance= via instrument/aflgo-clang (build-flag generation/consumption); all launch afl/afl-fuzz with the AFL++ backend (-z exp).",
+  "examples": [
+    {
+      "path": "examples/KTY_Pretty_Printer.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "cb-multios challenge; two-stage build via project build.sh with ADDITIONAL=-targets/-outdir, then rebuild with -distance=distance.cfg.txt; fuzzes ./KTY_Pretty_Printer with afl-fuzz -z exp."
+    },
+    {
+      "path": "examples/LMS.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "cb-multios challenge; five BB targets (service.c/libc.c); same two-stage build and gen_distance_fast.py flow as other cb-multios examples."
+    },
+    {
+      "path": "examples/Palindrome.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "cb-multios challenge; single BB target service.c:65; same two-stage build and gen_distance_fast.py flow."
+    },
+    {
+      "path": "examples/cxxfilt-CVE-2016-4487.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "binutils cxxfilt; autotools configure with hardening flags plus -distance=; fuzzes binutils/cxxfilt."
+    },
+    {
+      "path": "examples/directed-smoke.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "Self-contained end-to-end smoke test on examples/smoke-target.c: preprocessing (call graph/CFG DOTs), gen_distance_fast.py, distance-instrumented rebuild via aflgo-clang -distance=, short directed fuzz run with assertions. Added by this working tree (commits b50f08e, 1274ee4); not one of the original 14 upstream examples."
+    },
+    {
+      "path": "examples/giflib-bugs-74.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "giflib gifsponge; autotools configure with -distance= in CFLAGS/CXXFLAGS; fuzzes util/gifsponge."
+    },
+    {
+      "path": "examples/jasper-CVE-2015-5221.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "jasper; autotools configure with -distance=; fuzzes src/appl/jasper with mif seed format and jpg output."
+    },
+    {
+      "path": "examples/libming-CVE-2018-8807.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "libming swftophp (CVE-2018-8807); autotools configure with -fcommon plus -distance=; fuzzes ./util/swftophp."
+    },
+    {
+      "path": "examples/libming-CVE-2018-8962.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "libming swftophp (CVE-2018-8962); same autotools flow as libming-CVE-2018-8807 with a different CVE fix."
+    },
+    {
+      "path": "examples/libxml2-ef709ce2.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "libxml2 at commit ef709ce2; autotools configure with -distance=; fuzzes ./xmllint --valid --recover."
+    },
+    {
+      "path": "examples/lrzip-CVE-2017-8846.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "lrzip (CVE-2017-8846); autotools configure with -distance=; fuzzes ./lrzip -t."
+    },
+    {
+      "path": "examples/lrzip-CVE-2018-11496.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "lrzip (CVE-2018-11496); same autotools flow as lrzip-CVE-2017-8846 with a different CVE fix."
+    },
+    {
+      "path": "examples/mjs-issues-57.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "mujs (mjs, issue 57); direct compile with $CC -DMJS_MAIN ... -distance=; fuzzes ../mjs-bin -f @@."
+    },
+    {
+      "path": "examples/mjs-issues-78.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "mujs (mjs, issue 78); same direct compile flow as mjs-issues-57 with a different issue."
+    },
+    {
+      "path": "examples/objdump-CVE-2017-8392.sh",
+      "type": "driver",
+      "exercises_gen_distance": true,
+      "exercises_build_flags": true,
+      "notes": "binutils objdump (CVE-2017-8392); autotools configure with hardening flags plus -distance=; fuzzes binutils/objdump -SD @@."
+    }
+  ],
+  "non_runnable_files": [
+    {
+      "path": "examples/smoke-target.c",
+      "role": "target source fixture consumed by examples/directed-smoke.sh (not executed directly)"
+    },
+    {
+      "path": "examples/.gitignore",
+      "role": "repo hygiene; ignores everything except *.sh and *.c"
+    }
+  ],
+  "helper_scripts_outside_examples": [
+    {
+      "path": "directed-smoke.sh",
+      "type": "helper-wrapper",
+      "notes": "Repo-root forwarding wrapper that execs examples/directed-smoke.sh with the same arguments; not an example itself."
+    }
+  ],
+  "nested_example_directories": {
+    "afl/custom_mutators/examples": {
+      "runnable_python_examples": [
+        "example.py",
+        "XmlMutatorMin.py",
+        "simple-chunk-replace.py",
+        "wrapper_afl_min.py"
+      ],
+      "helper_module": [
+        "common.py (standalone helper; not imported by any example)"
+      ],
+      "compile_fixtures": [
+        "example.c -> libexamplemutator.so via Makefile",
+        "custom_post_run.c, custom_send.c, elf_header_mutator.c, post_library_gif.so.c, post_library_png.so.c, simple_example.c (C mutator sources; built into .so plugins)"
+      ],
+      "docs_build": [
+        "README.md",
+        "Makefile"
+      ],
+      "notes": "AFL++ custom-mutator harnesses defining fuzz() callbacks. They do not use gen_distance; they consume the standard instrumented-target build flow (build flags via aflgo-clang / afl-clang-fast per README)."
+    }
+  }
+}
