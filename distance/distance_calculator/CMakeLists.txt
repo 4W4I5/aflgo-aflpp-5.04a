@@ -1,5 +1,12 @@
-cmake_minimum_required(VERSION 3.4.3)
+cmake_minimum_required(VERSION 3.16)
 project(distance_calculator)
+
+# ISS-024 posture (mirrors the root CMakeLists.txt): pin the modern Boost
+# discovery policy before any find_package() so CMake does not emit the
+# "Policy CMP0167 is not set" developer warning.
+if(POLICY CMP0167)
+  cmake_policy(SET CMP0167 NEW)
+endif()
 
 if (NOT CMAKE_BUILD_TYPE)
     message(STATUS "Setting build type to 'Release' as none was specified.")
@@ -11,6 +18,8 @@ set(CMAKE_CXX_FLAGS_DEBUG "-g")
 set(CMAKE_CXX_FLAGS_RELEASE "-O2 -march=native")
 
 
+# Boost headers/libs for the graph distance calculator (program_options,
+# graph, regex components).
 find_package(Boost
     REQUIRED
     COMPONENTS program_options graph regex

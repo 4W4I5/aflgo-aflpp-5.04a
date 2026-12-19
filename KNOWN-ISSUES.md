@@ -499,6 +499,77 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   ISS-021/022/023/025/026/027/028/029.
 - **Status:** Fixed in fix-wave 2; supervisor-verified live on 2026-12-19.
 
+## 31. Vendored backend refresh dropped AFLGo integration points on the stable-tip update
+
+- **Problem:** Refreshing the vendored AFL++ backend from dbaf119 (v5.03c) to
+  the `stable` tip d798677 ("Merge pull request #2939 from AFLplusplus/dev",
+  self-reported version "++5.04a") collided with upstream restructuring: the
+  directed-fuzzing hooks risked being silently lost or half-overwritten in
+  exactly the files upstream refactored (forkserver distance tracking, queue
+  seeding, dry-run handling, CLI option parsing).
+- **Root cause:** A wholesale vendor sync replaces upstream files without a
+  downstream-patch reconciliation step; AFLGo's changes live as `AFLGO_IMPL`
+  hunks inside those same files.
+- **Fix:** Reconciled the port's hunks against the new base and re-landed
+  them: `include/config.h` (AFLGO_IMPL block), `include/debug.h` (PARSEFATAL),
+  `src/afl-fuzz-bitmap.c` (aflgo_track_distance + has_new_bits hook),
+  `src/afl-fuzz-init.c` (dry-run timeout auto-raise gated by AFLGO_IMPL,
+  capped by AFLGO_DRYRUN_TMOUT_CAP), `src/afl-fuzz-queue.c` (q->distance
+  seeding + annealing power schedule), `src/afl-fuzz-run.c` (calibration
+  distance backfill), `src/afl-fuzz.c` (-c/-z/-k/-q options, unit-aware
+  banner, PARSEFATAL at -z); the hunks in untouched files were verified to
+  survive (`src/afl-fuzz-state.c`, `src/afl-sharedmem.c`,
+  `utils/argv_fuzzing/Makefile` DEMO_CC, `utils/qbdi_mode/demo-so.c`).
+- **Verified:** Lane-A patch diff vs the dbaf119 base copy; clean
+  TOOLCHAIN=18 and TOOLCHAIN=23 builds on the live tree (RC=0, no new
+  warnings); directed-smoke green (distance improved to 1040, deep-path gate
+  PASS).
+- **Status:** Fixed in the stable-tip port wave, 2026-12-19.
+
+## 32. Backend version bump did not propagate to provenance and docs
+
+- **Problem:** After the vendored tree moved to the AFL++ `stable` tip, the
+  version/provenance strings still described the old base: no stable-tip SHA
+  or "++5.04a" version string in `afl/AFLGO-VENDOR.txt`, and the docs
+  (Readme.md, FEATURES-COMPARISON.md) still pinned "AFL++ v5.03c / dbaf119".
+- **Root cause:** The vendor refresh changed `afl/` content, but nothing
+  enforced propagating the version bump into the provenance file, the VERSION
+  macro, and the doc currency rows.
+- **Fix:** Updated `afl/AFLGO-VENDOR.txt` to pin
+  d798677805de81b50aa8f45beb0342ae1617b9d8 (AFL++ stable tip, version string
+  "++5.04a"; noted that no v5.04* tag exists and the latest published release
+  tag remains v5.03c=dbaf119, 2026-09-02), set `#define VERSION "++5.04a"` in
+  `afl/include/config.h`, and refreshed the Readme/FEATURES-COMPARISON/README
+  currency rows to match. Added harness check 19 (vendored provenance:
+  40-hex SHA + "AFL++" mention + version-like token on the first line of
+  `afl/AFLGO-VENDOR.txt`, with an `AFLGO_EXPECT_VENDOR` exact-pin override) so
+  future bumps cannot land without provenance.
+- **Verified:** Consistency grep across the VERSION macro, the provenance
+  file and every doc mention (all agree on d798677 / "++5.04a"); harness
+  check 19 PASSes with the exact-pin override against the committed tree.
+- **Status:** Fixed in the stable-tip port wave, 2026-12-19.
+
+## 33. Stale cross-references in the refreshed docs
+
+- **Problem:** The doc refresh surfaced three broken/stale references:
+  `instrument/README.md` pointed at `afl/docs/env_variables.txt` (the vendored
+  file is `env_variables.md`), a dangling reference to
+  `afl/experimental/persistent_demo/` (no such directory exists in the vendor
+  tree), and FEATURES-COMPARISON.md carried a stale KNOWN-ISSUES entry count
+  ("20 entries" when the file held 30).
+- **Root cause:** References were written against an assumed upstream layout
+  and never re-validated after the vendored tree changed.
+- **Fix:** Corrected the references to paths that exist in the vendored tree
+  (`afl/docs/env_variables.md`,
+  `afl/utils/persistent_mode/persistent_demo.c`), updated the entry count, and
+  lane C's audit confirmed mirror-plan.md carries no backend-version strings
+  and needs no edits.
+- **Verified:** Each referenced path exists in the live vendor tree; greps for
+  the old spellings return nothing; the count row matches the actual number of
+  entries in this file.
+- **Status:** Fixed in the stable-tip port wave, 2026-12-19 (lane C candidate
+  DOC-1 folded in).
+
 ## Verification (final sign-off)
 
 All items below were verified with real captured command output after the last

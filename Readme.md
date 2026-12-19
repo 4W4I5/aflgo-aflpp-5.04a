@@ -14,7 +14,9 @@ AFLGo is based on [AFL](http://lcamtuf.coredump.cx/afl/) from Michał Zaleski <[
 
 # What changed in this fork
 
-The backend is now **AFL++ v5.03c** instead of vanilla AFL 2.57b (frozen since 2018).
+The backend is now the **AFL++ stable tip** — commit `d798677`, self-reported version
+`++5.04a` (the 5.04a line; the latest tagged release remains v5.03c) — instead of
+vanilla AFL 2.57b (frozen since 2018).
 All directed-fuzzing mechanics are preserved:
 
 - Basic-block distance instrumentation and the SHM accumulator slots
@@ -32,14 +34,14 @@ Layout:
 
 | Path         | Content                                                            |
 |--------------|--------------------------------------------------------------------|
-| `afl/`       | Vendored AFL++ v5.03c (see `afl/AFLGO-VENDOR.txt`) + AFLGo patches  |
+| `afl/`       | Vendored AFL++ stable tip `d798677` / `++5.04a` (see `afl/AFLGO-VENDOR.txt`) + AFLGo patches  |
 | `instrument/`| LLVM pass plugin, `aflgo-clang` wrapper, runtime object             |
 | `distance/`  | Distance calculator and generation scripts                          |
 | `examples/`  | Real-world fuzzing scripts + `directed-smoke.sh` self-test          |
 
 Backend patches are gated behind `-DAFLGO_IMPL=1` (set in `afl/GNUmakefile`).
 The upstream code paths stay intact under `#else`, which makes rebasing onto
-newer AFL++ releases straightforward. Patched files: `GNUmakefile`,
+newer AFL++ releases straightforward. Patched files (relative to `afl/`): `GNUmakefile`,
 `include/config.h`, `include/afl-fuzz.h`, `src/afl-fuzz-state.c`,
 `src/afl-sharedmem.c`, `src/afl-forkserver.c`, `src/afl-fuzz.c`,
 `src/afl-fuzz-bitmap.c`, `src/afl-fuzz-queue.c`, `src/afl-fuzz-run.c`.

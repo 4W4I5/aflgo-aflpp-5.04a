@@ -12,7 +12,7 @@
 #
 
 AFLGO_VERSION   ?= 2.0
-BACKEND_VERSION := $(shell grep -o 'v[0-9][0-9.a-z]*c' ../afl/AFLGO-VENDOR.txt 2>/dev/null | head -1)
+BACKEND_VERSION := $(shell grep -oE '[0-9]+\.[0-9]+[a-z]?' ../afl/AFLGO-VENDOR.txt 2>/dev/null | head -1)
 VERSION     = $(AFLGO_VERSION)$(if $(BACKEND_VERSION),+backend-$(BACKEND_VERSION),)
 
 LLVM_CONFIG ?= llvm-config

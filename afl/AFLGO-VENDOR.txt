@@ -1,4 +1,10 @@
-dbaf11913c1b2702dee5b4d3dcfffd52f1defe50 (AFL++ v5.03c, stable branch)
+d798677805de81b50aa8f45beb0342ae1617b9d8 (AFL++ stable tip, version string "++5.04a")
+
+Vendored from https://github.com/AFLplusplus/AFLplusplus, branch "stable"
+(default branch), at commit d798677 ("Merge pull request #2939 from
+AFLplusplus/dev"). No v5.04* git tag exists at vendor time; the latest
+published release tag remains v5.03c (dbaf119, 2026-09-02), which was the
+previous vendor base.
 
 Removed from vendor tree (optional, huge nested repos): qemu_bridge/qemu-libafl-bridge,
 qemu_mode/qemuafl. Re-fetch from upstream AFL++ if QEMU mode is ever needed.

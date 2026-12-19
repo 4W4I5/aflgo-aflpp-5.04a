@@ -20,6 +20,9 @@ the upstream project at a pinned commit, extract basic-block targets into
 - Distance files are generated from the preprocessing build's
   `BBnames.txt`/`BBcalls.txt` and passed back to the target build via
   `-distance=$TMP_DIR/distance.cfg.txt`.
+- The vendored backend is the AFL++ `stable` tip — commit `d798677`, version
+  string `++5.04a` (the 5.04a line; latest tagged release remains v5.03c,
+  published 2026-09-02); provenance in `afl/AFLGO-VENDOR.txt`.
 - The remaining examples (giflib, jasper, libming, libxml2, lrzip, mjs,
   objdump, cxxfilt) follow the same conventions against their own upstreams.
 
