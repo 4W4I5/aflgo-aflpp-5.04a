@@ -608,3 +608,19 @@ incremental, 18 -> 23 forced rebuild again); acceptance harness
 `examples/directed-smoke.sh` RC=0 (12 distance-annotated BBs with indexed
 names, queue grew to 7 entries, gate-passing input); and
 `/tmp/ossfuzz-hello-checks/checks.sh` 7/7 PASS against the live tree.
+
+Stable-tip port wave verification (2026-12-19, branch `directed-smoke-green-20261218`,
+commit 4cb07f6): live-tree `TOOLCHAIN=18 ./build.sh` and `TOOLCHAIN=23 ./build.sh`
+both RC=0 with zero port-introduced compiler warnings (the single LLVM-23-only
+warning at `libtokencap.so.c:98` — `__tokencap_pid` set but not used — reproduces
+on the byte-identical dbaf119 base and is pre-existing upstream); toolchain
+round-trip witnessed via the per-target `.toolchain` stamps (the 18 -> 23 flip
+forced full recompiles; witnesses re-stamped `LLVM_MAJOR=18` then `LLVM_MAJOR=23`).
+Vendored backend refreshed to the AFL++ `stable` tip
+d798677805de81b50aa8f45beb0342ae1617b9d8 (version string `++5.04a`); the
+provenance file, the `VERSION` macro and every doc currency row agree on that
+SHA/version pair. Acceptance harness `/tmp/aflgo-fix-checks/checks.sh` 23/23
+PASS (checks 19-23 are the new port-acceptance ones) plus `--selftest` 47/47
+against the final tree; `examples/directed-smoke.sh` RC=0 (queue 7, gate-passing
+input, 19 `[AFLGO t=` distance lines); companion `/tmp/ossfuzz-hello-checks/checks.sh`
+canonical stub invocation 7/7.
