@@ -432,6 +432,12 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
 
         line = line.substr(0, end + 1);
 
+        /* Lines starting with '#' are comments: skip them silently. */
+        if (line[0] == '#') {
+          ++skipped;
+          continue;
+        }
+
         std::size_t pos = line.find(",");
 
         if (pos == std::string::npos || pos == 0 ||

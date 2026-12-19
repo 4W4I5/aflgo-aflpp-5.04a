@@ -32,7 +32,7 @@ original `++5.03c` observations.*
 | 8 | Toolchain handling | Manual `export CC/CCXX/LLVM_CONFIG`; LLVM 11 from source | `TOOLCHAIN=<major>` selector, runtime ABI guard with stamped wrapper (`AFL_PASS_LLVM_MAJOR`), `build.sh` auto-detect | New / hardened (audit F1–F4 addressed) |
 | 9 | Build workflow | `sudo ./build.sh` installing LLVM 11 from source | `build.sh` works with system LLVM 18–23; `instrument/Makefile` adds a digits-only stamp gate in `test_deps` | Modernized |
 | 10 | Examples | libxml2, Binutils, jasper, lrzip, libming, DARPA CGC scripts (no dependency steps) | All 14 examples migrated to AFL++ flag style; `examples/directed-smoke.sh` e2e harness with assertions | Preserved / migrated |
-| 11 | Testing and docs | Manual workflow, no automated tests | `llvm18-audit.md`, `KNOWN-ISSUES.md` (33 entries), smoke script asserts distance annotations, queue growth, gate-passing input | New |
+| 11 | Testing and docs | Manual workflow, no automated tests | `llvm18-audit.md`, `KNOWN-ISSUES.md` (34 entries), smoke script asserts distance annotations, queue growth, gate-passing input | New |
 | 12 | Line endings | None pinned | `.gitattributes` pins LF for sh/py/c/h/cc/pl/Makefile sources and all `*.md` docs | New |
 
 ## Verified evidence (this port, 2026-12-18)

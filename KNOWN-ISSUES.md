@@ -570,6 +570,31 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
 - **Status:** Fixed in the stable-tip port wave, 2026-12-19 (lane C candidate
   DOC-1 folded in).
 
+## 34. Polish-wave follow-ups: three minor port-wave defects left open
+
+- **Problem:** Three small items remained after the stable-tip port wave:
+  (a) clang-23 emits -Wunused-but-set-global for `__tokencap_pid` in
+  `afl/utils/libtokencap/libtokencap.so.c`, because on Linux the variable
+  is set but never read (it is read only via the BSD sysctl mib arrays);
+  (b) the distance-file parser warned about lines starting with '#' instead
+  of treating them as comments; (c) harness check 19 applied
+  AFLGO_EXPECT_VENDOR to synthetic stub fixtures, so pinning an exact SHA
+  failed the fixture branch.
+- **Root cause:** Platform-conditional reads left the Linux path set-only;
+  the parser loop lacked a comment-line case; the pin test ran on both
+  fixture and live branches without mode awareness.
+- **Fix:** (a) annotated `__tokencap_pid` with `__attribute__((unused))`
+  plus a rationale comment - no behavior change; (b) the distance-file loop
+  skips leading-'#' lines silently and counts them in the existing skipped
+  counter, like blank lines; (c) check 19 tracks fixture mode with an
+  `in_stub` flag, so the pin enforces on the live tree only while stubs
+  keep the generic SHA+version contract.
+- **Verified:** TOOLCHAIN=18 and TOOLCHAIN=23 builds RC=0 with zero compiler
+  warnings on both stacks; directed-smoke RC=0; harness 23/23 PASS unpinned
+  and 23/23 PASS with the exact SHA pin; selftest 47/47 (see the
+  polish-wave verification paragraph below).
+- **Status:** Fixed in the polish wave, 2026-12-19.
+
 ## Verification (final sign-off)
 
 All items below were verified with real captured command output after the last
@@ -624,3 +649,12 @@ PASS (checks 19-23 are the new port-acceptance ones) plus `--selftest` 47/47
 against the final tree; `examples/directed-smoke.sh` RC=0 (queue 7, gate-passing
 input, 19 `[AFLGO t=` distance lines); companion `/tmp/ossfuzz-hello-checks/checks.sh`
 canonical stub invocation 7/7.
+
+Polish-wave verification (2026-12-19, branch `directed-smoke-green-20261218`):
+live-tree `TOOLCHAIN=18 ./build.sh` and `TOOLCHAIN=23 ./build.sh` both RC=0
+with zero compiler warnings on both stacks (the pre-existing libtokencap
+diagnostic is now silenced by the pl1 annotation); `examples/directed-smoke.sh`
+RC=0; acceptance harness `/tmp/aflgo-fix-checks/checks.sh /home/architect/aflgo`
+23/23 PASS unpinned and 23/23 PASS with the exact SHA pin
+`AFLGO_EXPECT_VENDOR=d798677805de81b50aa8f45beb0342ae1617b9d8`; selftest 47/47.
+Evidence logs: /tmp/pl-certify-summary.log and /tmp/pl-cert-*.log.

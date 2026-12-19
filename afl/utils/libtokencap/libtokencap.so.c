@@ -95,7 +95,10 @@ static struct mapping {
 static u32   __tokencap_ro_cnt;
 static u8    __tokencap_ro_loaded;
 static int   __tokencap_out_file = -1;
-static pid_t __tokencap_pid = -1;
+/* Read only via the BSD sysctl mib arrays below; the Linux mapping path
+   never reads it, so mark it unused to keep clang-23's set-but-unused
+   diagnostic quiet. No behavior change. */
+static pid_t __tokencap_pid __attribute__((unused)) = -1;
 
 /* Identify read-only regions in memory. Only parameters that fall into these
    ranges are worth dumping when passed to strcmp() and so on. Read-write
