@@ -8,18 +8,26 @@
 #
 # Requirements: a clang + llvm-config pair of the same LLVM major version
 # (14 through 23; tested with 18 and 23), Boost headers/libs for the
-# distance calculator, cmake, make.
+# distance calculator, cmake, make. gcc-multilib is installed as well so
+# -m32 targets (e.g., the cb-multios examples) can link.
 #
 set -euo pipefail
 
 cd "$( dirname "${BASH_SOURCE[0]}" )" # go to where build.sh is located
 
-if sudo -n true 2>/dev/null; then
-    apt_get="sudo apt-get"
-elif [ "$(id -u)" = "0" ]; then
+# Resolve how to install packages without ever blocking on a password
+# prompt (non-interactive shells, CI): root uses apt-get directly; anyone
+# else with passwordless sudo gets "sudo apt-get"; otherwise dependency
+# installation is skipped with a warning and the build proceeds anyway.
+if [ "$(id -u)" = "0" ]; then
     apt_get="apt-get"          # already root (e.g., wsl -u root)
+elif sudo -n true 2>/dev/null; then
+    apt_get="sudo apt-get"     # passwordless sudo available
 else
-    apt_get="sudo apt-get"     # will prompt or fail; rerun as root if needed
+    apt_get=""                 # no usable sudo: skip installation
+    echo "[!] WARNING: skipping dependency installation (no usable sudo);"
+    echo "    required: build-essential cmake clang libboost-all-dev gcc-multilib"
+    echo "    Install them manually, or rerun as root / with passwordless sudo."
 fi
 
 export DEBIAN_FRONTEND=noninteractive # jump over "Configuring tzdata"
@@ -32,18 +40,24 @@ major_of_llvmcfg() { "$1" --version | cut -d. -f1; }
 ### 1. Prerequisite packages       ###
 ######################################
 
-$apt_get update
+if [ -n "$apt_get" ]; then
+    # </dev/null so any interactive prompt fails fast instead of hanging.
+    $apt_get update </dev/null || \
+        echo "[!] apt-get update failed; see messages above."
 
-$apt_get install -y \
-    build-essential make cmake git pkg-config \
-    autoconf automake libtool-bin gawk \
-    clang python3 python3-dev \
-    libboost-all-dev || \
-    echo "[!] Some packages are missing; see messages above."
+    $apt_get install -y </dev/null \
+        build-essential make cmake git pkg-config \
+        autoconf automake libtool-bin gawk \
+        clang python3 python3-dev \
+        gcc-multilib libboost-all-dev || \
+        echo "[!] Some packages are missing; see messages above."
+fi
 
-# Note: the --python-only distance mode (distance.py) additionally needs
-# the python packages networkx and pydot. The default mode (distance.bin)
-# needs nothing beyond what is installed above.
+# Note: gcc-multilib provides the 32-bit libc/dev headers that -m32 targets
+# (e.g., the cb-multios examples) need to link. The --python-only distance
+# mode (distance.py) additionally needs the python packages networkx and
+# pydot; the default mode (distance.bin) needs nothing beyond what is
+# installed above.
 
 ######################################
 ### 2. Toolchain selection         ###

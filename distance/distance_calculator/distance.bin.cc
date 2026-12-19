@@ -14,6 +14,7 @@
 #include <iostream>
 #include <string>
 #include <unordered_map>
+#include <cctype>   /* ISS-001 compat: isdigit for the ".<idx>" suffix check */
 
 namespace po = boost::program_options;
 namespace bo = boost;
@@ -56,6 +57,61 @@ static inline std::string norm_bb_name(const std::string &in) {
     return s;
 }
 
+/* ISS-001 compatibility: aflgo-pass now names basic blocks
+   "<file>:<line>.<idx>" (a per-function index keeps BBs of one source line
+   unique), while target lists, hand-written files and legacy artifacts
+   commonly use the bare "<file>:<line>" form. These helpers let the
+   calculator accept either spelling interchangeably. */
+
+static inline bool bb_core_matches(const std::string &core,
+                                   const std::string &bare) {
+    if (core == bare) return true;
+    /* Accept the bare name plus a "." + all-digits index suffix. */
+    if (core.size() > bare.size() + 1 &&
+        core.compare(0, bare.size(), bare) == 0 && core[bare.size()] == '.') {
+        for (size_t i = bare.size() + 1; i < core.size(); ++i)
+            if (!isdigit(static_cast<unsigned char>(core[i]))) return false;
+        return true;
+    }
+    return false;
+}
+
+/* Node labels are brace-wrapped ("{...}", optionally with a trailing
+   colon); compare the label's core against the requested name, tolerating
+   the optional ".<idx>" index suffix. */
+static inline bool bb_label_matches(const std::string &label,
+                                    const std::string &bare) {
+    std::string core = label;
+    if (!core.empty() && core.front() == '{') core.erase(core.begin());
+    while (!core.empty() && (core.back() == '}' || core.back() == ':'))
+        core.pop_back();
+    return bb_core_matches(core, bare);
+}
+
+/* Look up a BB name in the distance map under either key spelling: the
+   exact (possibly indexed) form first, then the bare "<file>:<line>" base
+   form. Returns m.end() when neither is present. */
+static inline unordered_map<std::string, double>::iterator
+find_bb_distance(unordered_map<std::string, double> &m,
+                 const std::string &name) {
+    auto it = m.find(name);
+    if (it != m.end()) return it;
+    auto dot = name.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) {
+        bool digits = true;
+        for (size_t i = dot + 1; i < name.size(); ++i)
+            if (!isdigit(static_cast<unsigned char>(name[i]))) {
+                digits = false;
+                break;
+            }
+        if (digits) {
+            it = m.find(name.substr(0, dot));
+            if (it != m.end()) return it;
+        }
+    }
+    return m.end();
+}
+
 std::vector<vertex_desc> find_nodes(const graph_t &G, const std::string &name){
     std::string bare = norm_bb_name(name);
     if (bare.empty()) return {};
@@ -68,7 +124,9 @@ std::vector<vertex_desc> find_nodes(const graph_t &G, const std::string &name){
     std::vector<vertex_desc> ret;
     bo::graph_traits<graph_t>::vertex_iterator vi, vi_end;
     for (boost::tie(vi, vi_end) = vertices(G); vi != vi_end; ++vi) {
-        if(G[*vi].label.find(n_name) != std::string::npos) {
+        /* ISS-001 compat: match the bare name and its indexed
+           "<name>.<idx>" label variants alike. */
+        if (bb_label_matches(G[*vi].label, bare)) {
             ret.push_back(*vi);
         }
     }
@@ -105,9 +163,16 @@ void distance(
     const std::string name = norm_bb_name(raw_name);
     if (name.empty()) return;
 
-    if (not is_cg and bb_distance.find(name) != bb_distance.end()) {
-        out << name << "," << bo::lexical_cast<std::string>(10 * bb_distance[name]) << "\n";
-        return;
+    /* ISS-001 compat: the distance map may be keyed by the indexed form
+       (callsite lists written by aflgo-pass) or by the bare "<file>:<line>"
+       form (target lists); find_bb_distance() tries both spellings. */
+    if (not is_cg) {
+        auto d_it = find_bb_distance(bb_distance, name);
+        if (d_it != bb_distance.end()) {
+            out << name << ","
+                << bo::lexical_cast<std::string>(10 * d_it->second) << "\n";
+            return;
+        }
     }
 
     double distance = -1;
@@ -170,7 +235,9 @@ std::vector<vertex_desc> cg_calculation(
                 "this graph; distances cannot be computed (the -t file must "
                 "list names that appear as nodes, e.g. function names for "
                 "the call graph)\n";
-        exit(0);
+        /* ISS-015: an unusable result must not exit 0 - callers that only
+           check the return code would see success with no output file. */
+        exit(1);
     }
     return targets;
 }
@@ -203,7 +270,8 @@ std::vector<vertex_desc> cfg_calculation(
     }
     if (cg_distance.empty()) {
         cerr << "Call graph distance file is empty.\n";
-        exit(0);
+        /* ISS-015: see cg_calculation() - unusable result, non-zero RC. */
+        exit(1);
     }
 
     for (std::string line; getline(cg_callsites_stream, line); ) {
@@ -306,6 +374,9 @@ int main(int argc, char *argv[]) {
     }
     catch(...) {
         cerr << "Exception of unknown type!\n";
+        /* ISS-015: do not fall through with an unpopulated options map -
+           the subsequent vm[...] lookups would throw again. */
+        return 1;
     }
 
     std::ifstream dot = open_file(vm["dot"].as<std::string>());
@@ -346,9 +417,20 @@ int main(int argc, char *argv[]) {
         std::ifstream cg_distance_stream = open_file(vm["cg_distance"].as<std::string>());
         std::ifstream cg_callsites_stream = open_file(vm["cg_callsites"].as<std::string>());
 
+        /* ISS-003: guard the caller extraction against dot-less / short -d
+           paths. A path with fewer than two '.'-separated tokens (e.g. a
+           bare "cfg" file) made splits.end()[-2] read out of bounds; fall
+           back to the full basename in that case. */
         std::vector<std::string> splits;
-        bo::algorithm::split(splits, vm["dot"].as<std::string>(), bo::is_any_of("."));;
-        std::string &caller = splits.end()[-2];
+        bo::algorithm::split(splits, vm["dot"].as<std::string>(), bo::is_any_of("."));
+        std::string caller;
+        if (splits.size() >= 2) {
+            caller = splits[splits.size() - 2];
+        } else {
+            const std::string &dotpath = vm["dot"].as<std::string>();
+            std::size_t slash = dotpath.find_last_of('/');
+            caller = (slash == std::string::npos) ? dotpath : dotpath.substr(slash + 1);
+        }
         cout << "Loading cg_distance for function '" << caller << "'..\n";
         targets = cfg_calculation(graph, targets_stream, cg_distance_stream,
                                   cg_callsites_stream, cg_distance, bb_distance);

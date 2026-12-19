@@ -72,21 +72,25 @@ endif
 LLVM_BINDIR    = $(shell $(LLVM_CONFIG) --bindir 2>/dev/null)
 LLVM_MAJOR_NUM = $(shell $(LLVM_CONFIG) --version 2>/dev/null | cut -d. -f1)
 
-# Toolchain-dependent stamp file: records the resolved toolchain and forces a
-# re-stamp of every instrument binary when ONLY the toolchain changes (no
-# source edit). Without it make sees up-to-date binaries, skips the rebuild,
-# and leaves stale -DAFL_PASS_LLVM_MAJOR stamps baked in. The recipe bumps the
-# timestamp only when the recorded config actually changed, so repeated builds
-# with the same TOOLCHAIN stay incremental.
-TOOLCHAIN_STAMP := .toolchain-$(if $(strip $(TOOLCHAIN)),$(strip $(TOOLCHAIN)),default).stamp
-
+# Per-target toolchain witnesses (ISS-002 / KNOWN-ISSUES #20 residual): each
+# instrument binary records the toolchain config it must be built with in a
+# <target>.toolchain marker file. The pattern rule below regenerates a
+# witness whenever the recorded config differs from the current request, so
+# round-trips like TOOLCHAIN=18 -> 23 -> 18 always force a real rebuild. A
+# single shared stamp keyed by toolchain name only tracks config *changes*
+# and misses A->B->A (the binary from B is left in place under an A request).
+# Repeated builds with the same config leave the witness untouched, so the
+# incremental behaviour is preserved.
 .PHONY: .FORCE
 .FORCE:
 
-$(TOOLCHAIN_STAMP): .FORCE
-	@printf 'TOOLCHAIN=%s\nLLVM_CONFIG=%s\nCC=%s\nCXX=%s\nLLVM_MAJOR=%s\n' \
-	  '$(strip $(TOOLCHAIN))' '$(LLVM_CONFIG)' '$(CC)' '$(CXX)' '$(LLVM_MAJOR_NUM)' > $@.new
-	@if cmp -s $@.new $@ 2>/dev/null; then rm -f $@.new; else mv $@.new $@; fi
+%.toolchain: .FORCE
+	@req=$$(printf 'TOOLCHAIN=%s\nLLVM_CONFIG=%s\nCC=%s\nCXX=%s\nLLVM_MAJOR=%s' \
+	  '$(strip $(TOOLCHAIN))' '$(LLVM_CONFIG)' '$(CC)' '$(CXX)' '$(LLVM_MAJOR_NUM)'); \
+	if [ ! -f $@ ] || [ "$$(cat $@ 2>/dev/null)" != "$$req" ]; then \
+	  printf '%s\n' "$$req" > $@.new; \
+	  mv $@.new $@; \
+	fi
 
 # Stamp the LLVM major into the wrapper so it can refuse a cross-major load.
 CFLAGS += -DAFL_PASS_LLVM_MAJOR=$(LLVM_MAJOR_NUM)
@@ -122,25 +126,25 @@ test_deps:
 	@test -f ../afl/afl-showmap || ( echo "[-] Oops, can't find '../afl/afl-showmap'. Be sure to compile AFL++ first (make -C afl binary-only)."; exit 1 )
 	@echo "[+] All set and ready to build."
 
-aflgo-clang: aflgo-clang.c $(TOOLCHAIN_STAMP) | test_deps
+aflgo-clang: aflgo-clang.c aflgo-clang.toolchain | test_deps
 	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS)
 	ln -sf aflgo-clang    aflgo-clang++
 	ln -sf aflgo-clang    afl-clang-fast
 	ln -sf afl-clang-fast afl-clang-fast++
 
-aflgo-pass.so: aflgo-pass.so.cc $(TOOLCHAIN_STAMP) | test_deps
+aflgo-pass.so: aflgo-pass.so.cc aflgo-pass.so.toolchain | test_deps
 	$(CXX) $(CLANG_CFL) -shared $< -o $@ $(CLANG_LFL)
 
-aflgo-runtime.o: aflgo-runtime.o.c $(TOOLCHAIN_STAMP) | test_deps
+aflgo-runtime.o: aflgo-runtime.o.c aflgo-runtime.o.toolchain | test_deps
 	$(CC) $(CFLAGS) -fPIC -c $< -o $@
 
-aflgo-runtime-32.o: aflgo-runtime.o.c $(TOOLCHAIN_STAMP) | test_deps
+aflgo-runtime-32.o: aflgo-runtime.o.c aflgo-runtime-32.o.toolchain | test_deps
 	@printf "[*] Building 32-bit variant of aflgo runtime (-m32)... "
-	@$(CC) $(CFLAGS) -m32 -fPIC -c $< -o $@ 2>/dev/null; if [ "$$?" = "0" ]; then echo "success!"; else echo "failed (that's fine)"; fi
+	@$(CC) $(CFLAGS) -m32 -fPIC -c $< -o $@ 2>/dev/null; if [ "$$?" = "0" ]; then echo "success!"; else echo "failed (that's fine)"; echo "[!] WARNING: aflgo-runtime-32.o not built - -m32 projects will fall back to aflgo-runtime.o at link time; install 32-bit dev headers (e.g. gcc-multilib / libc6-dev-i386), then re-run: make TOOLCHAIN=<major>"; fi
 
-aflgo-runtime-64.o: aflgo-runtime.o.c $(TOOLCHAIN_STAMP) | test_deps
+aflgo-runtime-64.o: aflgo-runtime.o.c aflgo-runtime-64.o.toolchain | test_deps
 	@printf "[*] Building 64-bit variant of aflgo runtime (-m64)... "
-	@$(CC) $(CFLAGS) -m64 -fPIC -c $< -o $@ 2>/dev/null; if [ "$$?" = "0" ]; then echo "success!"; else echo "failed (that's fine)"; fi
+	@$(CC) $(CFLAGS) -m64 -fPIC -c $< -o $@ 2>/dev/null; if [ "$$?" = "0" ]; then echo "success!"; else echo "failed (that's fine)"; echo "[!] WARNING: aflgo-runtime-64.o not built - -m64 projects will fall back to aflgo-runtime.o at link time; re-run: make TOOLCHAIN=<major> once the toolchain supports -m64"; fi
 
 test_build: $(PROGS)
 	@echo "[*] Testing the CC wrapper and instrumentation output..."
@@ -161,4 +165,4 @@ all_done: test_build
 clean:
 	rm -f *.o *.so *~ a.out core core.[1-9][0-9]* test-instr .test-instr0 .test-instr1 
 	rm -f $(PROGS) aflgo-clang++ afl-clang-fast afl-clang-fast++
-	rm -f .toolchain-*.stamp*
+	rm -f *.toolchain .toolchain-*.stamp*

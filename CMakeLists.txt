@@ -9,6 +9,13 @@
 cmake_minimum_required(VERSION 3.16)
 project(aflgo_instrumenter LANGUAGES C CXX)
 
+# ISS-024: pin the modern Boost discovery policy before any find_package()
+# so CMake does not emit the "Policy CMP0167 is not set" developer warning
+# (mirrors the instrument/Makefile build posture under CMake).
+if(POLICY CMP0167)
+  cmake_policy(SET CMP0167 NEW)
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   message(STATUS "Setting build type to Release as none was specified.")
   set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build." FORCE)
@@ -42,16 +49,23 @@ set_target_properties(aflgo-pass PROPERTIES
   POSITION_INDEPENDENT_CODE ON)
 target_include_directories(aflgo-pass SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 target_compile_definitions(aflgo-pass PRIVATE -D_GNU_SOURCE)
-target_compile_options(aflgo-pass PRIVATE -fno-rtti -Wall)
+# ISS-024: match instrument/Makefile's warning posture (-Wall with
+# pointer-sign relaxed) so the CMake path does not diverge from it.
+target_compile_options(aflgo-pass PRIVATE -fno-rtti -Wall -Wno-pointer-sign)
 
 # Wrapper driver that injects the pass when compiling user code.
 add_executable(aflgo-clang instrument/aflgo-clang.c)
 set_target_properties(aflgo-clang PROPERTIES C_STANDARD 11)
 target_compile_definitions(aflgo-clang PRIVATE -D_GNU_SOURCE)
+# ISS-024: match instrument/Makefile's warning posture (-Wall with the
+# pointer-signedness noise C string handling legitimately produces relaxed)
+# so the CMake path does not diverge from the Makefile build.
+target_compile_options(aflgo-clang PRIVATE -Wall -Wno-pointer-sign)
 
 # Distance calculator (Boost-based graph utility).
 # Mirrors distance/distance_calculator/CMakeLists.txt: one C++14 executable
 # linked against Boost program_options, graph and regex.
+# (CMP0167 is pinned near the top of this file, before any find_package().)
 find_package(Boost REQUIRED COMPONENTS program_options graph regex)
 add_executable(distance.bin distance/distance_calculator/distance.bin.cc)
 set_target_properties(distance.bin PROPERTIES

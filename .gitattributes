@@ -10,3 +10,7 @@
 Makefile text eol=lf
 GNUmakefile text eol=lf
 *.mk text eol=lf
+# Markdown docs stay LF too, so Windows-side edits do not drift to CRLF.
+# After adding this rule, renormalize the tree once with:
+#   git add --renormalize '*.md'
+*.md text eol=lf

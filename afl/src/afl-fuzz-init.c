@@ -1333,15 +1333,67 @@ void perform_dry_run(afl_state_t *afl) {
                 "    altogether, and find one that is less of a CPU hog.\n",
                 afl->fsrv.exec_tmout);
 
-            if (!afl->afl_env.afl_ignore_seed_problems) {
-
-              FATAL("Test case '%s' results in a timeout", fn);
-
-            }
-
             say_once = 1;
 
           }
+
+#ifdef AFLGO_IMPL
+          /* ISS-020 / RT-SLOW-DEFAULT: slow targets (>~1 s/exec) must not
+             hard-abort the dry run on the default timeout. While no -t was
+             given, auto-raise exec_tmout from the calibration data (bounded
+             by AFLGO_DRYRUN_TMOUT_CAP) and keep going; every timed-out seed
+             is skipped as usual below, so a truly hanging target still
+             trips the "all test cases time out" guard at the end. */
+
+          if (!afl->timeout_given) {
+
+            u32 old_tmout = afl->fsrv.exec_tmout;
+            u64 observed_ms = 0;
+            u32 new_tmout;
+
+            /* Prefer measured calibration data; a seed that timed out
+               during its first calibration has no exec_us yet, so fall
+               back to the slowest execution seen so far and, failing
+               that, to a conservative multiplicative raise. */
+
+            if (q->exec_us)
+              observed_ms = (q->exec_us + 999) / 1000;
+            else if (afl->slowest_exec_ms)
+              observed_ms = afl->slowest_exec_ms;
+
+            new_tmout = observed_ms ? (u32)(observed_ms * 3 + 500)
+                                    : old_tmout * 4;
+
+            if (new_tmout < old_tmout * 2)
+              new_tmout = old_tmout * 2;
+
+            if (new_tmout > AFLGO_DRYRUN_TMOUT_CAP)
+              new_tmout = AFLGO_DRYRUN_TMOUT_CAP;
+
+            if (new_tmout > old_tmout) {
+
+              afl->fsrv.exec_tmout = new_tmout;
+
+              WARNF("Auto-raised exec timeout %u ms -> %u ms for slow test "
+                    "case '%s' (pass -t %u to set it explicitly).",
+                    old_tmout, new_tmout, fn, new_tmout);
+
+            }
+
+            ++cal_failures;
+
+          } else if (!afl->afl_env.afl_ignore_seed_problems) {
+
+            FATAL("Test case '%s' results in a timeout", fn);
+
+          }
+#else
+          if (!afl->afl_env.afl_ignore_seed_problems) {
+
+            FATAL("Test case '%s' results in a timeout", fn);
+
+          }
+#endif
 
           if (unlikely(!q->was_fuzzed)) {
 

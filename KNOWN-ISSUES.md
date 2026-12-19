@@ -69,7 +69,8 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   `safe.directory` entries must include the `/.git` suffix to match.
 - **Fix:** Use `//wsl.localhost/Ubuntu-24.04/home/architect/aflgo` as the
   remote URL, and add both plain and `/.git`-suffixed paths to `safe.directory`.
-- **Status:** Fixed; documented in `mirror-plan.md`.
+- **Status:** Fixed; documented in `mirror-plan.md` (that file was a dangling
+  reference until fix-wave 2 created it — see entry 30).
 
 ## 7. F3 guard failed open without a trace
 
@@ -299,8 +300,204 @@ fix, and status. Findings F1–F3 below refer to `llvm18-audit.md`.
   away-and-back switch (23 -> 18 -> 23) can leave intermediate-toolchain
   binaries; the `test_build` cross-major guard catches this loudly.
   Workaround: `make clean all TOOLCHAIN=<major>` or remove the stale stamp.
+- **Update (fix-wave 2):** the residual gap above is resolved by per-target
+  `<target>.toolchain` witness files, which force a real rebuild at every
+  toolchain switch including A -> B -> A round-trips — see entry 22.
 - **Status:** Fixed — landed in 277c4ea (`instrument/Makefile` stamp plus
   `clean` rule); supervisor-verified live on 2026-12-19.
+
+## 21. Basic-block identifiers collide across BBs on one source line
+
+- **Problem:** The instrumentation pass named every basic block
+  `<file>:<line>` from only the first debug-bearing instruction; clang splits
+  one source line into several BBs, so distinct BBs collided on identical
+  names — duplicate keys appeared in `BBnames.txt` and `distance.cfg.txt` and
+  distances could land on the wrong site.
+- **Root cause:** The naming scheme had no per-BB disambiguator.
+- **Fix:** A shared `make_bb_name()` helper appends a per-function BB index
+  (`<file>:<line>.<idx>`) and is used in BOTH the preprocessing and distance
+  branches, keeping the `<file>:<line>` prefix so target matching is
+  unaffected. The same pass work adds an existence check before creating
+  `__afl_area_ptr`/`__afl_prev_loc`, fixes a latent uninitialized local in the
+  naming loop, and escapes function names in call-graph DOT output via a
+  shared `dot_escape()` helper.
+- **Verified:** harness check 13 (BB-name uniqueness) plus directed-smoke
+  showing indexed names (two BBs on one line -> `smoke-target.c:25.7` and
+  `:25.8`); ISS-001/019/030/032.
+- **Status:** Fixed in fix-wave 2; supervisor-verified live on 2026-12-19.
+
+## 22. Toolchain round-trips left the intermediate toolchain's binaries in place
+
+- **Problem:** With a single shared `.toolchain-<major>.stamp`, an
+  away-and-back switch (18 -> 23 -> 18) reported "up to date" even though the
+  binaries had been built with the intermediate toolchain — the residual gap
+  recorded under entry 20.
+- **Root cause:** A stamp keyed by toolchain name tracks config *changes*, not
+  whether the existing binaries were built with the requested config;
+  returning to a previously used config defeats it.
+- **Fix:** Per-target witness files: every instrument binary target depends on
+  its own `<target>.toolchain` marker (`aflgo-clang.toolchain`,
+  `aflgo-pass.so.toolchain`, `aflgo-runtime.o.toolchain`,
+  `aflgo-runtime-32.o.toolchain`, `aflgo-runtime-64.o.toolchain`), regenerated
+  whenever the recorded config differs from the current request; repeated
+  builds with the same config stay incremental and `clean` removes all
+  witnesses.
+- **Verified:** live-tree sequence 23 -> 18 forced a full clang-18 recompile +
+  re-witness, an identical rerun stayed incremental, and 18 -> 23 forced the
+  rebuild again; harness check 17; ISS-002.
+- **Status:** Fixed in fix-wave 2; supersedes entry 20's known limitation;
+  supervisor-verified live on 2026-12-19.
+
+## 23. Distance knobs were consumed without validation or clamping
+
+- **Problem:** Negative distances silently wrapped to huge unsigned values,
+  huge distances silently overflowed the x100 int bake, non-finite (nan/inf)
+  values passed through, and `AFLGO_SELECTIVE` accepted any string.
+- **Root cause:** No validation/clamp stage in the pass's knob parsing.
+- **Fix:** `AFLGO_SELECTIVE` is validated against its domain (0 or 1, FATAL
+  otherwise); negative distances clamp to 0 with a WARNF; values exceeding the
+  int bake clamp at INT_MAX with a WARNF; non-finite distances are rejected
+  with a warning and defaulted.
+- **Verified:** harness checks 14 (knob validation) and 15 (distance clamping:
+  negative -> 0, overflow -> INT_MAX with warnings); ISS-009/010/011/012.
+- **Status:** Fixed in fix-wave 2; supervisor-verified live on 2026-12-19.
+
+## 24. Wrapper CLI swallowed lookalike flags and dropped dangling options
+
+- **Problem:** The `aflgo-clang` option parser matched prefixes, so any flag
+  starting with `-distance`/`-targets`/`-outdir` (e.g. `-distancex=y`) was
+  swallowed instead of passed through; a dangling option at the end of argv
+  was silently dropped; the `-v` detection branch was dead code because
+  configure probes always link the runtime; and the demo fallback path lacked
+  persistent-mode macros.
+- **Root cause:** Prefix matching without option-boundary handling, no
+  trailing-option check, and an incomplete compat header for the demo target.
+- **Fix:** Exact-boundary matching — both `-flag=value` and space-separated
+  forms set the three `AFLGO_*` env vars while longer flags fall through to
+  clang unchanged; a dangling trailing option now fails with "option %s
+  requires a value"; the dead `-v` branch is handled;
+  `afl/utils/argv_fuzzing/afl-demo-compat.h` supplies the argv-fuzzing macros
+  on top of the core persistent-mode macros (`__AFL_LOOP`, `__AFL_INIT`,
+  `__AFL_HAVE_MANUAL_CONTROL`).
+- **Verified:** harness check 16 (argv shim: `-distancex=y` rejected, not
+  swallowed; boundary contract proven via stubs + live lookalike rc=1);
+  ISS-013/014/016/017.
+- **Status:** Fixed in fix-wave 2; supervisor-verified live on 2026-12-19.
+
+## 25. Distance-pipeline tools mishandled dotted paths, dotted names and unusable results
+
+- **Problem:** `distance.bin` read out of bounds on dot-less/short `-d` paths
+  (`splits.end()[-2]`); `gen_distance_fast.py` truncated multi-dot function
+  names at the last dot, silently dropping that CFG's distances with RC=0;
+  `distance.bin` exited 0 with NO output file when results were unusable;
+  resume crashed on a non-integer state file; and merged `callgraph.dot`
+  re-emitted the graph-level label as a node-classified line.
+- **Root cause:** Unguarded token indexing, last-dot-segment name extraction,
+  silent no-match branches, and unfiltered attribute lines in node bucketing.
+- **Fix:** Size-guarded caller extraction falling back to the full basename;
+  known `cfg.` prefix / `.dot` suffix stripped instead of `split('.')[-2]`,
+  with an explanatory warning + rc=1 when a CFG name matches no call-graph
+  node (and rc=1 + message for an empty `cg_distance` in CFG mode); resume
+  warns and defaults STEP=0 on a non-integer state file; `label=` attribute
+  lines are skipped so they are not bucketed as nodes.
+- **Verified:** lane-A probe runs (dot-less `-d` paths, dotted CFG names,
+  malformed state file) plus harness checks 9-10 for warning/naming
+  conventions; ISS-003/004/015/018/031.
+- **Status:** Fixed in fix-wave 2; supervisor-verified live on 2026-12-19.
+
+## 26. Build portability: non-interactive installs and 32-bit support
+
+- **Problem:** `build.sh` assumed an interactive sudo or root session and
+  could hang on a password prompt in non-interactive shells/CI; `-m32`
+  support was inconsistent across build deps, Makefile, wrapper and examples
+  (no 32-bit dev dependency declared; the wrapper FATALed instead of falling
+  back when bitness-specific runtime objects were absent).
+- **Root cause:** Unconditional privileged install path and an all-or-nothing
+  runtime-object switch.
+- **Fix:** Dependency installation resolves non-interactively — root uses
+  `apt-get`, passwordless sudo uses `sudo apt-get`, otherwise installation is
+  skipped with a printed WARNING listing the required packages (build-essential
+  cmake clang libboost-all-dev gcc-multilib); every apt invocation is guarded
+  and redirected `</dev/null` so prompts fail fast, and `apt-get update`
+  failures are non-fatal. `gcc-multilib` added to the dependency list;
+  `-m32`/`-m64` runtime objects WARNF-fall back to `aflgo-runtime.o` when the
+  bitness-specific object is absent instead of FATAL.
+- **Verified:** both live-tree `TOOLCHAIN=18`/`TOOLCHAIN=23` `./build.sh` runs
+  RC=0; ISS-005/006.
+- **Status:** Fixed in fix-wave 2; supervisor-verified live on 2026-12-19.
+
+## 27. Root CMakeLists diverged from the Makefile build posture
+
+- **Problem:** The root `CMakeLists.txt` used a different warning posture than
+  `instrument/Makefile` and left the CMP0167 Boost-discovery policy unset,
+  producing developer warnings at configure time.
+- **Root cause:** The CMake path was written independently of the Makefile
+  path with no policy pinning.
+- **Fix:** `cmake_policy(SET CMP0167 NEW)` pinned (guarded by `if(POLICY ...)`)
+  near the top before any `find_package()`; `aflgo-pass` gets
+  `-fno-rtti -Wall -Wno-pointer-sign` and `aflgo-clang` gets
+  `-Wall -Wno-pointer-sign`, matching the Makefile warning posture.
+- **Verified:** out-of-tree CMake configure+build with LLVM 23 RC=0 without
+  the CMP0167 warning (lane-B copy verification) and clean live-tree builds;
+  ISS-024.
+- **Status:** Fixed in fix-wave 2; supervisor-verified live on 2026-12-19.
+
+## 28. Fuzzer dry run gave up on slow targets; PFATAL appended misleading OS messages
+
+- **Problem:** Targets slower than ~1s/exec aborted during the dry run with no
+  adaptation; `PFATAL` appended a misleading errno-derived "OS message" to
+  pure parse errors.
+- **Root cause:** A fixed default exec timeout with no calibration feedback,
+  and unconditional errno text on every PFATAL.
+- **Fix:** In the dry-run `FSRV_RUN_TMOUT` else-branch (gated by
+  `#ifdef AFLGO_IMPL`), `afl->fsrv.exec_tmout` is auto-raised from calibration
+  data (observed = exec_us rounded up, else slowest_exec_ms, else old*4; new =
+  observed*3+500 or old*4 fallback; minimum 2x old, capped at
+  `AFLGO_DRYRUN_TMOUT_CAP` = 60000 ms) with a WARNF suggesting an explicit
+  `-t`; `++cal_failures` keeps the all-seeds-timeout guard working. Parse
+  errors no longer carry errno noise.
+- **Verified:** lane-A runtime probes (slow-target dry run); ISS-020/033;
+  live-tree builds RC=0 on both toolchains.
+- **Status:** Fixed in fix-wave 2; supervisor-verified live on 2026-12-19.
+
+## 29. Example scripts were not portable to modern clang defaults / dependencies
+
+- **Problem:** The jasper example could not build under modern clang defaults
+  (implicit function declarations, pointer-type mismatches and format-string
+  issues are errors by default in C99+); the libming examples required a
+  freetype dependency the scripts neither installed nor disabled ("Could not
+  detect freetype-config!").
+- **Root cause:** Legacy targets assumed era-typical compiler leniency and an
+  unguarded configure-time dependency.
+- **Fix:** jasper exports `COMPAT_FLAGS`
+  (`-Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types
+  -Wno-error=format`) applied to CFLAGS/CXXFLAGS of BOTH configure
+  invocations, with a rationale comment; libming configures with
+  `--disable-freetype` in both rounds unless the user explicitly enables it.
+- **Verified:** harness check 18 — 3/3 example scripts carry the required fix
+  elements and stub-driven builds are green; ISS-007/008.
+- **Status:** Fixed in fix-wave 2; supervisor-verified live on 2026-12-19.
+
+## 30. Documentation drift and unpinned markdown line endings
+
+- **Problem:** `FEATURES-COMPARISON.md` currency claims were stale;
+  `Readme.md`'s "Patched files" list was incomplete (`src/afl-fuzz-run.c`
+  missing) and its Requirements under-specified the Boost components;
+  `instrument/README.md` symlink wording was inaccurate; `examples/README.md`
+  omitted the `directed-smoke.sh` harness; Readme step-5 BBcalls cleanup was
+  stricter than any example uses with a leftover debug comment; KNOWN-ISSUES
+  entry 6 referenced a non-existent `mirror-plan.md`; and markdown line
+  endings were unpinned (KNOWN-ISSUES.md committed CRLF while other docs were
+  LF).
+- **Root cause:** Docs drifted from the tree across waves and no
+  line-ending attribute governed markdown.
+- **Fix:** All named documents refreshed to match the tree; `mirror-plan.md`
+  created (remote URL forms, safe.directory with the `/.git` suffix,
+  line-ending notes); `.gitattributes` gained `*.md text eol=lf` and the
+  markdown files were renormalized once with `git add --renormalize '*.md'`.
+- **Verified:** lane-B doc pass + this file's entries;
+  ISS-021/022/023/025/026/027/028/029.
+- **Status:** Fixed in fix-wave 2; supervisor-verified live on 2026-12-19.
 
 ## Verification (final sign-off)
 
@@ -327,3 +524,16 @@ plus `--selftest` 14/14 against the integrated tree;
 `examples/directed-smoke.sh` standalone RC=0 (8 distance entries loaded, 13
 annotated sites, deep-path gate passed) and the companion
 `/tmp/ossfuzz-hello-checks/checks.sh` re-run 7/7.
+
+Fix-wave-2 verification (2026-12-19, branch `directed-smoke-green-20261218`,
+consolidated 33-issue report `/tmp/aflgo-hunt-report/CONSOLIDATED.json`):
+live-tree `TOOLCHAIN=18 ./build.sh` and `TOOLCHAIN=23 ./build.sh` both RC=0
+with zero wave-introduced compiler warnings (the single LLVM-23-only warning
+in the vendored, untouched `afl/utils/libtokencap/libtokencap.so.c` is a
+pre-existing upstream diagnostic); ISS-002 round-trip proven incrementally on
+the live tree (23 -> 18 forced full rebuild + re-witness, identical rerun
+incremental, 18 -> 23 forced rebuild again); acceptance harness
+`/tmp/aflgo-fix-checks/checks.sh /home/architect/aflgo` 18/18 PASS;
+`examples/directed-smoke.sh` RC=0 (12 distance-annotated BBs with indexed
+names, queue grew to 7 entries, gate-passing input); and
+`/tmp/ossfuzz-hello-checks/checks.sh` 7/7 PASS against the live tree.

@@ -42,7 +42,7 @@ The upstream code paths stay intact under `#else`, which makes rebasing onto
 newer AFL++ releases straightforward. Patched files: `GNUmakefile`,
 `include/config.h`, `include/afl-fuzz.h`, `src/afl-fuzz-state.c`,
 `src/afl-sharedmem.c`, `src/afl-forkserver.c`, `src/afl-fuzz.c`,
-`src/afl-fuzz-bitmap.c`, `src/afl-fuzz-queue.c`.
+`src/afl-fuzz-bitmap.c`, `src/afl-fuzz-queue.c`, `src/afl-fuzz-run.c`.
 
 The target runtime keeps the AFL 2.57b fork-server model. AFL++ supports this
 model ("Old fork server model is used by the target, this still works though"),
@@ -75,7 +75,7 @@ cd examples
 # Requirements
 
 - clang + llvm-config (LLVM 14-23; tested with 18 and 23)
-- Boost (headers + program_options) for `distance.bin`
+- Boost (headers + program_options, graph, regex) for `distance.bin`
 - cmake, make, python3
 - No Gold linker plugin, no LTO save-temps, no LLVM source build
 
@@ -186,8 +186,12 @@ export AFLGO=$PWD
 
    ```bash
    cat $TMP_DIR/BBnames.txt | grep -v "^$" | rev | cut -d: -f2- | rev | sort | uniq > $TMP_DIR/BBnames2.txt && mv $TMP_DIR/BBnames2.txt $TMP_DIR/BBnames.txt
-   cat $TMP_DIR/BBcalls.txt | grep -Ev "^[^,]*$|^([^,]*,){2,}[^,]*$" | sort | uniq > $TMP_DIR/BBcalls2.txt && mv $TMP_DIR/BBcalls2.txt $TMP_DIR/BBcalls.txt
+   cat $TMP_DIR/BBcalls.txt | sort | uniq > $TMP_DIR/BBcalls2.txt && mv $TMP_DIR/BBcalls2.txt $TMP_DIR/BBcalls.txt
    ```
+
+   This plain `sort | uniq` cleanup matches what all the example scripts do;
+   `distance.bin` tolerates malformed lines (see KNOWN-ISSUES.md #15), so a
+   stricter regex filter is optional.
 
    Then compute distances (this may take a while):
 

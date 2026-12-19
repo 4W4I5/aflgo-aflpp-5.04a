@@ -41,3 +41,12 @@ two environment assumptions worth knowing (see KNOWN-ISSUES.md #16b):
    generator when one is on PATH. A Windows ninja picked up from
    `/mnt/c/...` often has CRLF shebangs (`bash\r`) and fails; sanitize PATH
    (exclude `/mnt/c` entries) so CMake falls back to Make.
+
+## Built-in self-test
+
+`examples/directed-smoke.sh [fuzz-seconds]` (default 90) runs the whole
+pipeline -- preprocessing build, distance computation, instrumented rebuild
+and a short directed fuzz run -- on the tiny built-in target
+(`smoke-target.c`) with assertions at each stage. No network access and no
+subject clone required; run it after `./build.sh` to verify the toolchain
+end-to-end.

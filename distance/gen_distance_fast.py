@@ -47,9 +47,18 @@ def get_resume(args):
     fn = args.temporary_directory / STATE_FN
     r = 0
     try:
-        r = int(fn.read_text())
+        txt = fn.read_text()
     except FileNotFoundError:
         pass
+    else:
+        try:
+            r = int(txt)
+        except ValueError:
+            # ISS-018: a corrupt state file must not crash the resume path
+            # with a raw traceback; warn and restart from step 0.
+            print(f"[!] WARNING: {fn} does not contain an integer step "
+                  f"({txt.strip()!r}); restarting from step 0",
+                  file=sys.stderr)
     return r
 
 
@@ -71,7 +80,11 @@ def merge_callgraph_files(dots, outfilepath):
     for dot in dots:
         for line in dot.read_text().splitlines():
             s = line.strip()
-            if not s or s.startswith("digraph") or s in ("{", "}"):
+            # ISS-031: attribute-style lines (e.g. the graph-level
+            # label="Call graph") are not node/edge records; skip them so
+            # they do not land in the nodes bucket.
+            if (not s or s.startswith("digraph") or s in ("{", "}")
+                    or s.startswith("label=")):
                 continue
             (edges if "->" in s else nodes).add(s)
 
@@ -180,8 +193,22 @@ def calculating_distances(args):
     # Helper
     def calculate_cfg_distance_from_file(cfg: Path):
         if cfg.stat().st_size == 0: return
-        name = cfg.name.split('.')[-2]
-        if name not in callgraph_dot: return
+        # ISS-004: strip the known "cfg." prefix and ".dot" suffix instead of
+        # split('.')[-2], which truncated dotted function names (e.g.
+        # cfg.alpha.beta.dot -> "alpha.beta", not just "beta").
+        base = cfg.name
+        if base.startswith("cfg."):
+            base = base[len("cfg."):]
+        if base.endswith(".dot"):
+            base = base[:-len(".dot")]
+        name = base or cfg.stem
+        if name not in callgraph_dot:
+            # ISS-004: a CFG whose function is absent from the merged call
+            # graph used to be dropped silently; say so.
+            print(f"[!] WARNING: CFG '{cfg.name}': function '{name}' not "
+                  f"found in the merged call graph; skipping its distance "
+                  f"computation", file=sys.stderr)
+            return
         outname = name + ".distances.txt"
         outpath = cfg.parent / outname
         exec_distance_prog(

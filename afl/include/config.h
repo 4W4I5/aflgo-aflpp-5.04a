@@ -672,6 +672,12 @@ We add 4 byte for one u32 length field. */
 
 #define AFLGO_MAX_FACTOR 32
 
+/* Cap for the dry-run auto-raised exec timeout (ISS-020 / RT-SLOW-DEFAULT):
+   slow targets get their -t equivalent raised from calibration data up to
+   this many milliseconds before the dry run starts giving up on seeds. */
+
+#define AFLGO_DRYRUN_TMOUT_CAP 60000U
+
 #endif /* AFLGO_IMPL */
 
 #endif                                                  /* ! _HAVE_CONFIG_H */

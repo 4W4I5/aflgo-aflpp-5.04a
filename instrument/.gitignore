@@ -7,4 +7,6 @@ aflgo-runtime-32.o
 aflgo-runtime-64.o
 aflgo-runtime.o
 llvm_tools
+# Per-target toolchain witness files (ISS-002) and the legacy shared stamp.
+*.toolchain
 .toolchain-*.stamp*

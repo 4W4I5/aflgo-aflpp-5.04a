@@ -161,38 +161,48 @@ static void edit_params(u32 argc, char** argv) {
 
   /* Detect stray -v calls from ./configure scripts. */
 
-  if (argc == 1 && !strcmp(argv[1], "-v")) maybe_linking = 0;
+  /* ISS-013: main() guarantees argc >= 2 by the time we get here, so the
+     bare "-v" probe is the two-element argv; the old argc == 1 test could
+     never fire and configure probes always linked the runtime. */
+
+  if (argc == 2 && !strcmp(argv[1], "-v")) maybe_linking = 0;
 
   u8 *pending_env = NULL;    /* env var waiting for its value (space form) */
+  u8 *pending_opt = NULL;    /* the option flag itself, for diagnostics   */
 
   while (--argc) {
     u8* cur = *(++argv);
 
-    if (pending_env) { setenv(pending_env, (char*)cur, 1); pending_env = NULL; continue; }
+    if (pending_env) { setenv(pending_env, (char*)cur, 1); pending_env = pending_opt = NULL; continue; }
 
     /* AFLGo options: forward them to aflgo-pass.so through the environment.
        Under -fpass-plugin the plugin's cl::opt objects may not be registered
        yet when clang parses its -mllvm arguments, so env vars are the
-       reliable channel. Both "-opt=value" and "-opt value" forms work. */
+       reliable channel. Both "-opt=value" and "-opt value" forms work.
 
-    if (!strncmp(cur, "-distance", 9)) {
+       ISS-014: only the exact option token or "<opt>=<value>" matches; a
+       longer flag that merely starts with the same letters (e.g.
+       "-distancex=y") falls through to clang unchanged instead of being
+       swallowed. */
+
+    if (!strncmp(cur, "-distance", 9) && (cur[9] == '\0' || cur[9] == '=')) {
       u8 *eq = (u8*)strchr((char*)cur, '=');
       if (eq) setenv("AFLGO_DISTANCE_FILE", (char*)eq + 1, 1);
-      else    pending_env = (u8*)"AFLGO_DISTANCE_FILE";
+      else  { pending_env = (u8*)"AFLGO_DISTANCE_FILE"; pending_opt = cur; }
       continue;
     }
 
-    if (!strncmp(cur, "-targets", 8)) {
+    if (!strncmp(cur, "-targets", 8) && (cur[8] == '\0' || cur[8] == '=')) {
       u8 *eq = (u8*)strchr((char*)cur, '=');
       if (eq) setenv("AFLGO_TARGETS_FILE", (char*)eq + 1, 1);
-      else    pending_env = (u8*)"AFLGO_TARGETS_FILE";
+      else  { pending_env = (u8*)"AFLGO_TARGETS_FILE"; pending_opt = cur; }
       continue;
     }
 
-    if (!strncmp(cur, "-outdir", 7)) {
+    if (!strncmp(cur, "-outdir", 7) && (cur[7] == '\0' || cur[7] == '=')) {
       u8 *eq = (u8*)strchr((char*)cur, '=');
       if (eq) setenv("AFLGO_OUTDIR", (char*)eq + 1, 1);
-      else    pending_env = (u8*)"AFLGO_OUTDIR";
+      else  { pending_env = (u8*)"AFLGO_OUTDIR"; pending_opt = cur; }
       continue;
     }
 
@@ -217,6 +227,13 @@ static void edit_params(u32 argc, char** argv) {
     cc_params[cc_par_cnt++] = cur;
 
   }
+
+  /* ISS-017: a space-form option at the very end of argv never received its
+     value; fail loudly instead of dropping the flag silently. */
+
+  if (pending_env)
+    FATAL("option %s requires a value (e.g. %s <file>)",
+          (char*)pending_opt, (char*)pending_opt);
 
   if (getenv("AFL_HARDEN")) {
 
@@ -337,25 +354,56 @@ static void edit_params(u32 argc, char** argv) {
 
     switch (bit_mode) {
 
+      /* ISS-006: prefer the bitness-specific runtime object when it exists,
+         but fall back to the default aflgo-runtime.o when it was not built
+         (e.g., 32-bit dev headers missing at make time) instead of
+         misattributing the absence to compiler capability. */
+
       case 0:
         cc_params[cc_par_cnt++] = alloc_printf("%s/aflgo-runtime.o", obj_path);
         break;
 
-      case 32:
-        cc_params[cc_par_cnt++] = alloc_printf("%s/aflgo-runtime-32.o", obj_path);
+      case 32: {
 
-        if (access(cc_params[cc_par_cnt - 1], R_OK))
-          FATAL("-m32 is not supported by your compiler");
+        u8 *rt32 = alloc_printf("%s/aflgo-runtime-32.o", obj_path);
+
+        if (!access(rt32, R_OK)) {
+
+          cc_params[cc_par_cnt++] = rt32;
+
+        } else {
+
+          WARNF("-m32 requested but aflgo-runtime-32.o is missing; falling "
+                "back to aflgo-runtime.o (install 32-bit dev headers and "
+                "re-run make in instrument/ for a true 32-bit runtime)");
+
+          cc_params[cc_par_cnt++] = alloc_printf("%s/aflgo-runtime.o", obj_path);
+
+        }
 
         break;
+      }
 
-      case 64:
-        cc_params[cc_par_cnt++] = alloc_printf("%s/aflgo-runtime-64.o", obj_path);
+      case 64: {
 
-        if (access(cc_params[cc_par_cnt - 1], R_OK))
-          FATAL("-m64 is not supported by your compiler");
+        u8 *rt64 = alloc_printf("%s/aflgo-runtime-64.o", obj_path);
+
+        if (!access(rt64, R_OK)) {
+
+          cc_params[cc_par_cnt++] = rt64;
+
+        } else {
+
+          WARNF("-m64 requested but aflgo-runtime-64.o is missing; falling "
+                "back to aflgo-runtime.o (re-run make in instrument/ to "
+                "build the bitness-specific runtime objects)");
+
+          cc_params[cc_par_cnt++] = alloc_printf("%s/aflgo-runtime.o", obj_path);
+
+        }
 
         break;
+      }
 
     }
 

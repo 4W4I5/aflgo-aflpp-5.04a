@@ -37,6 +37,8 @@
 #include <sys/file.h>
 
 #include <cerrno>
+#include <cmath>     /* ISS-012: std::isfinite for distance validation */
+#include <climits>   /* ISS-011: INT_MAX range check for the int bake  */
 #include <cstring>
 
 #include "llvm/Config/llvm-config.h" /* LLVM_VERSION_MAJOR gates below */
@@ -171,6 +173,30 @@ static void getDebugLoc(const Instruction *I, std::string &Filename,
   }
 }
 
+/* ISS-001: shared BB-naming helper used by BOTH the preprocessing and the
+   distance-instrumentation branch. clang legitimately splits one source
+   line into several basic blocks, so a bare "<file>:<line>" name collides
+   across distinct BBs; appending the per-function BB index keeps every BB
+   identifier unique while preserving the "<file>:<line>" prefix that target
+   matching relies on. Both branches must use this so their identifiers (and
+   therefore the distance-file keys derived from them) agree. */
+static std::string make_bb_name(const std::string &Filename, unsigned Line,
+                                unsigned BBIdx) {
+  return Filename + ":" + std::to_string(Line) + "." + std::to_string(BBIdx);
+}
+
+/* ISS-032: DOT quoted-string escaping shared by the CFG and call-graph
+   writers. Inside a quoted DOT string only '"' and '\' must be escaped;
+   the brace-wrapped label conventions of both writers are preserved. */
+static std::string dot_escape(StringRef S) {
+  std::string Out;
+  for (char C : S.str()) {
+    if (C == '"' || C == '\\') Out += '\\';
+    Out += C;
+  }
+  return Out;
+}
+
 static bool isBlacklisted(const Function *F) {
   static const SmallVector<std::string, 8> Blacklist = {
     "asan.",
@@ -207,15 +233,6 @@ static void writeCfgDot(raw_fd_ostream &OS, Function &F,
   unsigned idx = 0;
   for (auto &BB : F) ids[&BB] = idx++;
 
-  auto escaped = [](StringRef S) {
-    std::string Out;
-    for (char C : S.str()) {
-      if (C == '"' || C == '\\') Out += '\\';
-      Out += C;
-    }
-    return Out;
-  };
-
   for (auto &BB : F) {
 
     auto It = BBNames.find(&BB);
@@ -224,7 +241,8 @@ static void writeCfgDot(raw_fd_ostream &OS, Function &F,
     if (Label.empty())
       Label = "Node" + std::to_string(ids[&BB]);
 
-    OS << "  N" << ids[&BB] << " [label=\"{" << escaped(Label)
+    /* ISS-032: labels go through the shared dot_escape() helper. */
+    OS << "  N" << ids[&BB] << " [label=\"{" << dot_escape(Label)
        << "}\", shape=ellipse];\n";
   }
 
@@ -298,13 +316,18 @@ static void writeCallGraphDot(Module &M, const std::string &DotFilesDir) {
      graph_name property), so emit it as the first body line. */
   CG << "digraph \"Call graph\"\n{\nlabel=\"Call graph\"\n";
 
+  /* ISS-032: node and edge names are interpolated into quoted DOT strings,
+     so they go through the shared dot_escape() helper (the CFG writer had
+     this; the CG writer previously emitted raw names). */
+
   for (auto &N : Nodes)
-    CG << "  \"" << N << "\" [label=\"{" << N << "}\", shape=ellipse];\n";
+    CG << "  \"" << dot_escape(N) << "\" [label=\"{" << dot_escape(N)
+       << "}\", shape=ellipse];\n";
 
   for (auto &E : Edges) {
     std::string::size_type Pos = E.find(" -> ");
-    CG << "  \"" << E.substr(0, Pos) << "\" -> \"" << E.substr(Pos + 4)
-       << "\";\n";
+    CG << "  \"" << dot_escape(E.substr(0, Pos)) << "\" -> \""
+       << dot_escape(E.substr(Pos + 4)) << "\";\n";
   }
 
   CG << "}\n";
@@ -432,7 +455,40 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
           continue;
         }
 
-        int bb_dis = (int) (100.0 * dval);
+        /* ISS-012: strtod accepts "nan"/"inf"; the int bake below would be
+           implementation-defined garbage for those. Skip non-finite values. */
+
+        if (!std::isfinite(dval)) {
+          WARNF("distance file: non-finite distance (nan/inf) in line \"%s\"; "
+                "entry skipped",
+                line.c_str());
+          ++skipped;
+          continue;
+        }
+
+        /* ISS-010: negative distances wrapped to huge unsigned values when
+           baked; clamp to 0 with a warning. */
+
+        if (dval < 0) {
+          WARNF("distance file: negative distance in line \"%s\"; clamped "
+                "to 0",
+                line.c_str());
+          dval = 0;
+        }
+
+        /* ISS-011: range-check the scaled value against the int bake before
+           casting; clamp at INT_MAX on overflow. */
+
+        double scaled = 100.0 * dval;
+
+        if (scaled > (double)INT_MAX) {
+          WARNF("distance file: distance in line \"%s\" overflows the baked "
+                "int range (> %d after x100 scaling); clamped to INT_MAX",
+                line.c_str(), INT_MAX);
+          scaled = (double)INT_MAX;
+        }
+
+        int bb_dis = (int)scaled;
 
         bb_to_dis.emplace(bb_name, bb_dis);
         basic_blocks.push_back(bb_name);
@@ -501,8 +557,22 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
   char* is_selective_str = getenv("AFLGO_SELECTIVE");
   unsigned int is_selective = 0;
 
-  if (is_selective_str && sscanf(is_selective_str, "%u", &is_selective) != 1)
-    FATAL("Bad value of AFLGO_SELECTIVE (must be 0 or 1)");
+  if (is_selective_str) {
+
+    /* ISS-009: enforce the documented domain (0 or 1), mirroring the
+       AFL_INST_RATIO / AFLGO_INST_RATIO checks below. sscanf("%u") also
+       accepts negative input (which would wrap to a huge unsigned), so the
+       leading '-' is rejected explicitly; the >1 domain check catches any
+       other out-of-range parse as well. */
+
+    if (*is_selective_str == '-')
+      FATAL("Bad value of AFLGO_SELECTIVE (must be 0 or 1)");
+
+    if (sscanf(is_selective_str, "%u", &is_selective) != 1 ||
+        is_selective > 1)
+      FATAL("Bad value of AFLGO_SELECTIVE (must be 0 or 1)");
+
+  }
 
   char* dinst_ratio_str = getenv("AFLGO_INST_RATIO");
   unsigned int dinst_ratio = 100;
@@ -568,11 +638,19 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
       }
 
       bool is_target = false;
+      /* ISS-001: per-function BB sequence counter. Every BB consumes one
+         index whether or not it ends up with a debug-info name, so the
+         identifiers stay unique and identical between the preprocessing and
+         the distance-instrumentation branch. */
+      unsigned bb_idx = 0;
+
       for (auto &BB : F) {
 
         std::string bb_name("");
         std::string filename;
-        unsigned line;
+        unsigned line = 0;   /* ISS-030: defensive initializer */
+
+        unsigned this_bb_idx = bb_idx++;
 
         for (auto &I : BB) {
           getDebugLoc(&I, filename, line);
@@ -587,7 +665,10 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
             filename = filename.substr(found + 1);
 
           if (bb_name.empty()) 
-            bb_name = filename + ":" + std::to_string(line);
+            /* ISS-001: "<file>:<line>.<idx>" - the per-function index keeps
+               distinct BBs of one source line unique; the <file>:<line>
+               prefix is preserved for target matching below. */
+            bb_name = make_bb_name(filename, line, this_bb_idx);
           
           if (!is_target) {
             for (auto &target : targets) {
@@ -701,30 +782,83 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
     ConstantInt *One = ConstantInt::get(LargestType, 1);
 
     /* Get globals for the SHM region and the previous location. Note that
-       __afl_prev_loc is thread-local. */
+       __afl_prev_loc is thread-local.
 
-    GlobalVariable *AFLMapPtr =
-        new GlobalVariable(M, AFLGoI8PtrTy(C), false,
-                           GlobalValue::ExternalLinkage, 0, "__afl_area_ptr");
+       ISS-019: look up user-defined globals first. A translation unit that
+       defines its own __afl_area_ptr / __afl_prev_loc must not get a second
+       definition (linker: multiple definition + TLS mismatch); reuse the
+       existing symbol when its shape matches what the pass needs, otherwise
+       create pass-private storage under a distinct name. */
 
-    GlobalVariable *AFLPrevLoc = new GlobalVariable(
-        M, Int32Ty, false, GlobalValue::ExternalLinkage, 0, "__afl_prev_loc",
-        0, GlobalVariable::GeneralDynamicTLSModel, 0, false);
+    GlobalVariable *AFLMapPtr = M.getNamedGlobal("__afl_area_ptr");
+
+    if (!AFLMapPtr) {
+
+      AFLMapPtr = new GlobalVariable(M, AFLGoI8PtrTy(C), false,
+                                     GlobalValue::ExternalLinkage, 0, "__afl_area_ptr");
+
+    } else if (AFLMapPtr->getValueType() != AFLGoI8PtrTy(C)) {
+
+      WARNF("__afl_area_ptr in module '%s' is not an i8* pointer; "
+            "instrumenting through a separate '__afl_area_ptr_aflgo' "
+            "global instead.", M.getModuleIdentifier().c_str());
+
+      AFLMapPtr = new GlobalVariable(M, AFLGoI8PtrTy(C), false,
+                                     GlobalValue::ExternalLinkage, 0,
+                                     "__afl_area_ptr_aflgo");
+
+    }
+
+    GlobalVariable *AFLPrevLoc = M.getNamedGlobal("__afl_prev_loc");
+
+    if (!AFLPrevLoc) {
+
+      AFLPrevLoc = new GlobalVariable(
+          M, Int32Ty, false, GlobalValue::ExternalLinkage, 0, "__afl_prev_loc",
+          0, GlobalVariable::GeneralDynamicTLSModel, 0, false);
+
+    } else if (AFLPrevLoc->getValueType() != Int32Ty) {
+
+      WARNF("__afl_prev_loc in module '%s' is not an i32; instrumenting "
+            "through a separate '__afl_prev_loc_aflgo' global instead.",
+            M.getModuleIdentifier().c_str());
+
+      AFLPrevLoc = new GlobalVariable(
+          M, Int32Ty, false, GlobalValue::ExternalLinkage, 0,
+          "__afl_prev_loc_aflgo",
+          0, GlobalVariable::GeneralDynamicTLSModel, 0, false);
+
+    } else if (!AFLPrevLoc->isThreadLocal()) {
+
+      /* Reuse the user's integer symbol but adopt the intended
+         thread-local semantics for the instrumentation. */
+      AFLPrevLoc->setThreadLocal(true);
+
+    }
 
     for (auto &F : M) {
 
       int distance = -1;
+      /* ISS-001: per-function BB sequence counter, mirroring the
+         preprocessing branch so both modes derive identical identifiers. */
+      unsigned bb_idx = 0;
 
       for (auto &BB : F) {
 
         distance = -1;
         std::string bb_name;
+        unsigned this_bb_idx = bb_idx++;
 
         if (is_aflgo) {
 
+          /* ISS-001: remember the identifiers of this BB's first
+             debug-bearing instruction for the legacy bare-key fallback. */
+          std::string bb_file;
+          unsigned bb_line = 0;
+
           for (auto &I : BB) {
             std::string filename;
-            unsigned line;
+            unsigned line = 0;   /* ISS-030: defensive initializer */
             getDebugLoc(&I, filename, line);
 
             if (filename.empty() || line == 0)
@@ -733,25 +867,43 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
             if (found != std::string::npos)
               filename = filename.substr(found + 1);
 
-            bb_name = filename + ":" + std::to_string(line);
+            bb_file = filename;
+            bb_line = line;
+            /* ISS-001: "<file>:<line>.<idx>" per-function BB name, same
+               scheme as the preprocessing branch. */
+            bb_name = make_bb_name(filename, line, this_bb_idx);
             break;
           }
 
           if (!bb_name.empty()) {
 
-            if (find(basic_blocks.begin(), basic_blocks.end(), bb_name) == basic_blocks.end()) {
+            std::string bb_base = bb_file + ":" + std::to_string(bb_line);
+
+            bool keyed_idx =
+                find(basic_blocks.begin(), basic_blocks.end(), bb_name) !=
+                basic_blocks.end();
+            bool keyed_bare =
+                find(basic_blocks.begin(), basic_blocks.end(), bb_base) !=
+                basic_blocks.end();
+
+            if (!keyed_idx && !keyed_bare) {
 
               if (is_selective)
                 continue;
 
             } else {
 
-              /* Find distance for BB */
+              /* Find distance for BB, under whichever key form the distance
+                 file uses: the indexed "<file>:<line>.<idx>" keys this pass
+                 generates, or bare "<file>:<line>" keys from hand-written /
+                 legacy distance files. */
 
               if (AFL_R(100) < dinst_ratio) {
+
+                std::string match_key = keyed_idx ? bb_name : bb_base;
                 std::map<std::string,int>::iterator it;
                 for (it = bb_to_dis.begin(); it != bb_to_dis.end(); ++it)
-                  if (it->first.compare(bb_name) == 0)
+                  if (it->first.compare(match_key) == 0)
                     distance = it->second;
 
               }

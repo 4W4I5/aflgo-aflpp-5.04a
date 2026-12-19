@@ -22,10 +22,12 @@ To solve all your problems, you can grab pre-built binaries for your OS from:
 `$PATH` when compiling the feature and building packages later on. You don't need
 to be root for that.
 
-To build the instrumentation itself, type `make`. This will generate binaries
-called `aflgo-clang` and `aflgo-clang++` in current directory. For compatibility
-there are also `afl-clang-fast` (symlink to `aflgo-clang`) and `afl-clang-fast++`
-(symlink to `aflgo-clang++`).
+To build the instrumentation itself, type `make`. This will generate a binary
+called `aflgo-clang` in the current directory. For compatibility, the names
+`aflgo-clang++`, `afl-clang-fast` and `afl-clang-fast++` are symlinks that
+resolve through a chain to `aflgo-clang`; the wrapper dispatches C vs C++ by
+invocation name (`argv[0]`, overridable via `AFL_CC` / `AFL_CXX`), so every
+alias behaves like the matching AFL driver.
 
 To build against a specific LLVM major, use the toolchain selector (the same
 knob as the root `build.sh`):

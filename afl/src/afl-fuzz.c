@@ -1488,7 +1488,10 @@ void afl_parse_commandline(afl_state_t *afl, int argc, char **argv) {
 
         else
 
-          PFATAL("Unknown value for option -z");
+          /* ISS-033: parse-level error - no syscall failed, so the errno
+             "OS message" line would be stale noise; use PARSEFATAL. */
+
+          PARSEFATAL("Unknown value for option -z");
 
         break;
 

@@ -3,14 +3,15 @@
 Date: 2026-12-18. Compared:
 - **Upstream:** https://github.com/aflgo/aflgo (default branch `master`; frozen on the
   AFL 2.57b / LLVM 11 era; last commits are PR #137 and an Ubuntu 20.04 LLVM 11 fix).
-- **This port:** `/home/architect/aflgo`, branch `directed-smoke-green-20261218`, HEAD `c26ffe4`.
+- **This port:** `/home/architect/aflgo`, branch `directed-smoke-green-20261218`,
+  date-stamped snapshot at HEAD `ea91eb2` (refreshed 2026-12-19).
 
 ## Currency check (evidence gathered 2026-12-18)
 
 | Layer | Upstream AFLGo | This port | Verdict |
 |---|---|---|---|
 | Fuzzer base | `afl-2.57b/`, frozen (~2019 era) | Vendored AFL++ v5.03c under `afl/` (tag `dbaf119`) | **Current.** GitHub API `releases/latest` = v5.03c, published 2026-09-02. Note: post-tag fixes on the AFL++ `stable` branch are not vendored (snapshot trade-off). |
-| Compiler / LLVM | LLVM 11.0.0 built from source + Gold-plugin steps | System LLVM via `TOOLCHAIN=<major>` selector; built and tested on 18.1.3 and 23.1.x | **Current.** releases.llvm.org lists major 23 as current (23.1.4, 20 Oct 2026); no LLVM 24 release exists yet. Majors 19–22 are untested but covered by design (`__has_include` header gates). |
+| Compiler / LLVM | LLVM 11.0.0 built from source + Gold-plugin steps | System LLVM via `TOOLCHAIN=<major>` selector; built and tested on 18.1.3 and 23.1.x | **Current.** releases.llvm.org lists major 23 as current (23.1.8, released 2026-12-15; re-checked 2026-12-19); no LLVM 24 release exists yet. Majors 19–22 are untested but covered by design (`__has_include` header gates). |
 | Pass API | LLVM 11-era Gold plugin pass | Modern PassManager + `PassInfoMixin` pass plugin, typed GEPs | **Modernized.** |
 
 ## Feature comparison
@@ -22,13 +23,13 @@ Date: 2026-12-18. Compared:
 | 3 | Directed instrumentation | `-targets=`, `-distance=` flags; BB-level distances; knobs `AFLGO_INST_RATIO`, `AFLGO_SELECTIVE` (in `instrument/aflgo-pass.so.cc`) | Same flags and knobs preserved; new env channel `AFLGO_TARGETS_FILE` / `AFLGO_DISTANCE_FILE` / `AFLGO_OUTDIR` plus `AFLGO_DEBUG` trace logging | Preserved + extended |
 | 4 | Cooling schedule | `afl-fuzz -z exp` (annealing power schedule) | `-z schedule` exposed in vendored `afl-fuzz --help` ("temperature-based power schedules") | Preserved |
 | 5 | Time-to-exploitation | `afl-fuzz -c 45m` | `-c min` exposed in `--help` ("time from start when the schedule enters exploitation"); functional check runs under test item t3 | Preserved (validation in progress) |
-| 6 | Distance computation | `distance_calculator` (cmake), `gen_distance_orig.sh`, `gen_distance_fast.py` | All four toolkit files kept (`add_edges.py` also present); fast calculator rewritten for the port; CG/CFG DOT output now emitted inside the pass | Preserved / modernized |
+| 6 | Distance computation | `distance_calculator` (cmake), `gen_distance_orig.sh`, `gen_distance_fast.py` | Toolkit kept and extended: `add_edges.py`, plus new `gen_distance_pipeline.sh` driver and `merge_callgraphs.py`; fast calculator rewritten for the port; CG/CFG DOT output now emitted inside the pass | Preserved / modernized |
 | 7 | SHM accumulators | total-distance + hit-count shared-memory slots | Same layout, documented at `AFLGO_SHM_EXTRA` in `afl/include/config.h` (count at MAP_SIZE+8 on x86_64, +4 on 32-bit) | Preserved / documented |
 | 8 | Toolchain handling | Manual `export CC/CCXX/LLVM_CONFIG`; LLVM 11 from source | `TOOLCHAIN=<major>` selector, runtime ABI guard with stamped wrapper (`AFL_PASS_LLVM_MAJOR`), `build.sh` auto-detect | New / hardened (audit F1–F4 addressed) |
 | 9 | Build workflow | `sudo ./build.sh` installing LLVM 11 from source | `build.sh` works with system LLVM 18–23; `instrument/Makefile` adds a digits-only stamp gate in `test_deps` | Modernized |
 | 10 | Examples | libxml2, Binutils, jasper, lrzip, libming, DARPA CGC scripts (no dependency steps) | All 14 examples migrated to AFL++ flag style; `examples/directed-smoke.sh` e2e harness with assertions | Preserved / migrated |
-| 11 | Testing and docs | Manual workflow, no automated tests | `llvm18-audit.md`, `KNOWN-ISSUES.md` (16 entries), smoke script asserts distance annotations, queue growth, gate-passing input | New |
-| 12 | Line endings | None pinned | `.gitattributes` pins LF for sh/py/c/h/cc/pl/Makefile sources | New |
+| 11 | Testing and docs | Manual workflow, no automated tests | `llvm18-audit.md`, `KNOWN-ISSUES.md` (20 entries), smoke script asserts distance annotations, queue growth, gate-passing input | New |
+| 12 | Line endings | None pinned | `.gitattributes` pins LF for sh/py/c/h/cc/pl/Makefile sources and all `*.md` docs | New |
 
 ## Verified evidence (this port, 2026-12-18)
 

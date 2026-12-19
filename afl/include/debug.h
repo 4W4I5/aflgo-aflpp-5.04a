@@ -370,6 +370,23 @@ static inline const char *colorfilter(const char *x) {
                                                                        \
   } while (0)
 
+/* Die on a user-input / parse-level error (e.g. an unknown option value).
+   ISS-033: like PFATAL() but without the errno-derived "OS message" line,
+   which is misleading for pure parse errors because no syscall failed and
+   whatever errno holds is stale noise. */
+
+#define PARSEFATAL(x...)                                               \
+  do {                                                                 \
+                                                                       \
+    fflush(stdout);                                                    \
+    SAYF(bSTOP RESET_G1 CURSOR_SHOW    cRST cLRD                       \
+         "\n[-]  SYSTEM ERROR : " cRST x);                             \
+    SAYF(cLRD "\n    Stop location : " cRST "%s(), %s:%u\n", __func__, \
+         __FILE__, (u32)__LINE__);                                     \
+    exit(1);                                                           \
+                                                                       \
+  } while (0)
+
 /* Die like PFATAL(), but without running the exit handlers. For a forked child
    that must not tear down state its parent still owns. */
 
