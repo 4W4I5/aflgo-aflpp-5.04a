@@ -11,7 +11,7 @@ set -u
 
 AFLGO=${AFLGO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 FUZZ_SECS=${1:-90}
-WORK=$(mktemp -d /tmp/aflgo-smoke-XXXXXX)
+WORK=${AFLGO_WORK_DIR:-$(mktemp -d /tmp/aflgo-smoke-XXXXXX)}
 
 say()  { printf '\n=== %s ===\n' "$1"; }
 fail() { printf '\n[-] SMOKE FAILED: %s\n    work dir kept for inspection: %s\n' \

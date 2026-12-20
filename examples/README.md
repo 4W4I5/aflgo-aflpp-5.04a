@@ -53,3 +53,25 @@ and a short directed fuzz run -- on the tiny built-in target
 (`smoke-target.c`) with assertions at each stage. No network access and no
 subject clone required; run it after `./build.sh` to verify the toolchain
 end-to-end.
+
+## Automated sweep: scripts/run_examples.sh
+
+`scripts/run_examples.sh` reads `build/example_inventory.json` and runs every
+listed example sequentially, each in its own isolated directory under
+`build/example_runs/<name>/`. For each run it records the exit status,
+wall-clock runtime, verbatim combined output (`output.log`) and produced
+`.dot` artifacts, then merges the evidence by name into
+`build/example_results.json`.
+
+Useful options:
+
+- `AFLGO_EXAMPLE=Palindrome scripts/run_examples.sh` -- run one example only;
+  its entry replaces the previous one in the results file.
+- `AFLGO_TIMEOUT_SECONDS=N scripts/run_examples.sh` -- cap each example's
+  wall-clock time (a killed run is recorded as fail, exit 124).
+- `scripts/run_examples.sh --list` -- print the parsed example names only.
+
+Extra arguments pass through to the example scripts (for example the
+fuzz-seconds value of `directed-smoke`). The harness exports `AFLGO` (repo
+root), `AFLGO_WORK_DIR` (`<run>/work`) and `AFL_CC`/`AFL_CXX` matching the
+LLVM major stamped in `instrument/aflgo-pass.so.toolchain`.
