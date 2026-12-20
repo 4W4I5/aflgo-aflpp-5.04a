@@ -130,17 +130,17 @@ add_custom_command(
 # builds (the ISS-006 bitness fallback in the wrapper).
 add_custom_command(
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime-32.o
-  COMMAND ${CMAKE_COMMAND} -E echo "[*] Building 32-bit variant of aflgo runtime (-m32)..."
+  COMMAND ${CMAKE_COMMAND} -E echo "Building 32-bit variant of aflgo runtime with -m32..."
   COMMAND ${CMAKE_C_COMPILER} ${AFLGO_RUNTIME_CFLAGS} -m32 -fPIC
           -c ${AFLGO_RUNTIME_SRC} -o ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime-32.o
-          || echo "[!] WARNING: aflgo-runtime-32.o not built (-m32 unsupported); aflgo-clang falls back to aflgo-runtime.o"
+          || echo "WARNING: aflgo-runtime-32.o not built - m32 unsupported, aflgo-clang falls back to aflgo-runtime.o"
   DEPENDS ${AFLGO_RUNTIME_SRC} ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime.config.stamp)
 add_custom_command(
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime-64.o
-  COMMAND ${CMAKE_COMMAND} -E echo "[*] Building 64-bit variant of aflgo runtime (-m64)..."
+  COMMAND ${CMAKE_COMMAND} -E echo "Building 64-bit variant of aflgo runtime with -m64..."
   COMMAND ${CMAKE_C_COMPILER} ${AFLGO_RUNTIME_CFLAGS} -m64 -fPIC
           -c ${AFLGO_RUNTIME_SRC} -o ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime-64.o
-          || echo "[!] WARNING: aflgo-runtime-64.o not built (-m64 unsupported); aflgo-clang falls back to aflgo-runtime.o"
+          || echo "WARNING: aflgo-runtime-64.o not built - m64 unsupported, aflgo-clang falls back to aflgo-runtime.o"
   DEPENDS ${AFLGO_RUNTIME_SRC} ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime.config.stamp)
 
 # Bundle the three variants into one target so a plain build produces every
