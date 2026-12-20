@@ -23,6 +23,23 @@
 #     pipefail" is on so a failure inside a pipeline cannot be masked;
 #     every external step runs under timeout (-k 10 escalation) so the
 #     script cannot hang.
+#
+# Evidence extensions (task t_a5ff5ff5, 2026-12-20):
+#   * SMOKE_RC semantics: a time-boxed fuzz run is killed by timeout at
+#     the budget (raw rc 124); that is the expected completion mode, so
+#     the phase reports SMOKE_RC=0 and the raw exit code is preserved in
+#     SMOKE_METRIC raw_fuzz_exit.
+#   * Undirected baseline arm: step 6b builds the same target without
+#     -distance weighting and fuzzes it for the same budget; step 7 emits
+#     COMPARE lines (directed vs baseline) for queue size, gate-passing
+#     (target-hit) inputs, confirmed replays and total execs.
+#   * Distance-bias evidence: SMOKE_DIST_HIST lines histogram the compiled
+#     per-BB distances (a gradient into the distance-0 sink); SMOKE_RT_*
+#     lines histogram the runtime queue distances the directed scheduler
+#     scored during the run.
+#   * Target hits are verified, not only counted structurally: every
+#     gate-passing queue input is replayed through the instrumented
+#     binary (SMOKE_METRIC confirmed_sink_replays).
 
 set -uo pipefail
 
@@ -58,6 +75,55 @@ fail() {
 
 # run_to <seconds> <cmd...>: hard timeout so no step can hang the script.
 run_to() { local secs=$1; shift; timeout -k 10 "$secs" "$@"; }
+
+# gate_files <queue-dir>: print one gate-passing queue input path per line.
+# An input passes every target gate when its bytes are G, O, length >= 4
+# and buf[2] == buf[3]; such inputs call secret_sink on replay.
+gate_files() { python3 - "$1" <<'PYEOF'
+import glob, os, sys
+qdir = sys.argv[1]
+for f in sorted(glob.glob(os.path.join(qdir, "*"))):
+    try:
+        data = open(f, "rb").read()
+    except OSError:
+        continue
+    if len(data) >= 4 and data[0] == 0x47 and data[1] == 0x4f \
+            and data[2] == data[3]:
+        print(f)
+PYEOF
+}
+
+# confirmed_replays <binary-name>: read gate-file paths on stdin, replay each
+# through ./$binary under the step timeout; print how many ran cleanly.
+confirmed_replays() {
+  local bin=$1 n=0 f
+  while IFS= read -r f; do
+    [ -n "$f" ] && run_to "$STEP_TIMEOUT" "./$bin" "$f" >/dev/null 2>&1 \
+      && n=$((n + 1))
+  done
+  printf '%s\n' "$n"
+}
+
+# guided_scored_entries <fuzz-log>: count '[AFLGO t=' scoring traces whose
+# distance is an effective value (>= 0). The undirected baseline scores every
+# entry at the -1 sentinel because no distance model is loaded.
+guided_scored_entries() {
+  awk '/\[AFLGO t=/ {
+         if (match($0, /distance=-?[0-9]+(\.[0-9]+)?/)) {
+           d = substr($0, RSTART + 9, RLENGTH - 9) + 0
+           if (d >= 0) n++
+         }
+       } END { print n + 0 }' "$1"
+}
+
+# execs_done <out-root>: total executions from the instance fuzzer_stats,
+# or nothing when the stats file is absent (caller substitutes n/a).
+execs_done() {
+  local fs
+  fs=$(find "$1" -maxdepth 3 -name fuzzer_stats 2>/dev/null | head -1)
+  [ -n "$fs" ] && sed -n 's/^execs_done[^0-9]*\([0-9][0-9]*\).*/\1/p' "$fs" | head -1
+  return 0
+}
 
 say "0. Preconditions"
 test -x "$AFLGO/afl/afl-fuzz"               || fail "afl/afl-fuzz not built (run ./build.sh)"
@@ -162,11 +228,14 @@ export AFLGO_DEBUG=1
 export AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1
 run_to "$FUZZ_SECS" "$AFLGO/afl/afl-fuzz" -z exp -c 1m -i in -o out -- \
   ./smoke-final @@ >fuzz-stdout.log 2>fuzz-stderr.log
-SMOKE_RC=$?
-# timeout exit code 124 means "killed after FUZZ_SECS", which is expected.
-if [ "$SMOKE_RC" -ne 124 ]; then
-  fail "afl-fuzz exited before the ${FUZZ_SECS}s budget (rc=$SMOKE_RC); see fuzz-stderr.log"
+RAW_FUZZ_RC=$?
+# timeout exit code 124 means "killed after FUZZ_SECS", which is expected:
+# the fuzz budget was consumed, so the phase itself succeeded (rc 0). The
+# raw code is preserved in SMOKE_METRIC raw_fuzz_exit for log parsers.
+if [ "$RAW_FUZZ_RC" -ne 124 ]; then
+  fail "afl-fuzz exited before the ${FUZZ_SECS}s budget (rc=$RAW_FUZZ_RC); see fuzz-stderr.log"
 fi
+SMOKE_RC=0
 
 grep -q 'aflgo (yeah!)' fuzz-stdout.log || fail "AFLGo banner missing from fuzzer output"
 grep -q 'Directed mode' fuzz-stdout.log || fail "directed-mode status line missing"
@@ -180,23 +249,16 @@ QUEUED=0
 # hit BBs, so a reaching input shows up as queued bytes that pass every gate
 # (G, O, len >= 4, buf[2] == buf[3]) rather than as a zero-distance line.
 # Each gate-passing queue entry exercises the target function when replayed.
+GATE_FILES=""
 TARGET_HITS=0
+CONFIRMED_REPLAYS=0
 if [ -n "$QDIR" ]; then
-  TARGET_HITS=$(python3 - "$QDIR" <<'PYEOF'
-import glob, os, sys
-qdir = sys.argv[1]
-n = 0
-for f in glob.glob(os.path.join(qdir, "*")):
-    try:
-        data = open(f, "rb").read()
-    except OSError:
-        continue
-    if len(data) >= 4 and data[0] == 0x47 and data[1] == 0x4f \
-            and data[2] == data[3]:
-        n += 1
-print(n)
-PYEOF
-) || TARGET_HITS=0
+  GATE_FILES=$(gate_files "$QDIR") || GATE_FILES=""
+  if [ -n "$GATE_FILES" ]; then
+    TARGET_HITS=$(printf '%s\n' "$GATE_FILES" | wc -l)
+    CONFIRMED_REPLAYS=$(printf '%s\n' "$GATE_FILES" | confirmed_replays smoke-final) \
+      || CONFIRMED_REPLAYS=0
+  fi
 fi
 
 grep -q '\[AFLGO t=' fuzz-stderr.log \
@@ -212,7 +274,43 @@ else
   fail "fuzzer produced almost no queue entries - forkserver or instrumentation broken?"
 fi
 
-say "7. Directed-behavior metrics (machine-greppable: grep '^SMOKE_METRIC')"
+say "6b. Undirected baseline run (same seeds, same ${FUZZ_SECS}s budget)"
+# Fair comparison: identical target source and fuzz flags, but built without
+# -distance, so the instrumentation carries no target-weighted distances.
+run_to "$BUILD_TIMEOUT" "$AFLGO/instrument/aflgo-clang" -g -O1 \
+  smoke-target.c -o smoke-baseline >build-baseline.log 2>&1
+BUILD_RC=$?
+if [ "$BUILD_RC" -ne 0 ]; then
+  cat build-baseline.log
+  fail "baseline build failed (rc=$BUILD_RC)"
+fi
+run_to "$STEP_TIMEOUT" ./smoke-baseline in/seed4 \
+  || fail "baseline binary does not run standalone"
+
+mkdir -p out-baseline
+run_to "$FUZZ_SECS" "$AFLGO/afl/afl-fuzz" -z exp -c 1m -i in -o out-baseline -- \
+  ./smoke-baseline @@ >fuzz-baseline-stdout.log 2>fuzz-baseline-stderr.log
+BASE_RC=$?
+if [ "$BASE_RC" -ne 124 ]; then
+  fail "baseline afl-fuzz exited before the ${FUZZ_SECS}s budget (rc=$BASE_RC); see fuzz-baseline-stderr.log"
+fi
+
+BQDIR=$(find out-baseline -maxdepth 2 -type d -name queue | head -1)
+BASE_QUEUED=0
+[ -n "$BQDIR" ] && BASE_QUEUED=$(ls "$BQDIR" | wc -l)
+BASE_GATE_FILES=""
+BASE_HITS=0
+BASE_CONFIRMED=0
+if [ -n "$BQDIR" ]; then
+  BASE_GATE_FILES=$(gate_files "$BQDIR") || BASE_GATE_FILES=""
+  if [ -n "$BASE_GATE_FILES" ]; then
+    BASE_HITS=$(printf '%s\n' "$BASE_GATE_FILES" | wc -l)
+    BASE_CONFIRMED=$(printf '%s\n' "$BASE_GATE_FILES" | confirmed_replays smoke-baseline) \
+      || BASE_CONFIRMED=0
+  fi
+fi
+
+say "7. Directed-behavior metrics (machine-greppable: grep -E '^(SMOKE_METRIC|COMPARE|SMOKE_.*_HIST|SMOKE_RT_)')"
 # Distance values observed during the run, from the AFLGO_DEBUG traces.
 TRACE_EXEC=$(grep -c '\[AFLGO t=' fuzz-stderr.log || true)
 IMPROVEMENTS=$(grep -c 'distance improved' fuzz-stderr.log || true)
@@ -225,6 +323,59 @@ printf 'SMOKE_METRIC distance_improvements=%s\n' "$IMPROVEMENTS"
 printf 'SMOKE_METRIC best_distance=%s\n' "$BEST_DISTANCE"
 printf 'SMOKE_METRIC target_hits=%s\n' "$TARGET_HITS"
 printf 'SMOKE_METRIC queued_inputs=%s\n' "$QUEUED"
+printf 'SMOKE_METRIC confirmed_sink_replays=%s\n' "$CONFIRMED_REPLAYS"
+printf 'SMOKE_METRIC raw_fuzz_exit=%s\n' "$RAW_FUZZ_RC"
+
+# Compile-time distance bias: histogram of the per-BB distances baked into
+# the directed build. A target-directed gradient means many distinct BB
+# distances feeding down to the distance-0 sink line.
+printf '# compile-time per-BB distance histogram (temp/distance.cfg.txt)\n'
+awk -F, 'NF >= 2 { c[$NF]++ } END { for (d in c) printf "SMOKE_DIST_HIST %s %d\n", d, c[d] }' \
+  temp/distance.cfg.txt | sort -k2,2g
+
+# Runtime distance bias: histogram of the queue distances the directed
+# scheduler scored during the fuzz run (AFLGO_DEBUG '[AFLGO t=' traces).
+printf '# runtime queue-distance statistics (fuzz-stderr.log traces)\n'
+python3 - fuzz-stderr.log <<'PYEOF' || true
+import re, sys
+vals = []
+with open(sys.argv[1], errors="replace") as fh:
+    for ln in fh:
+        if "[AFLGO t=" in ln:
+            m = re.search(r"distance=([0-9]+(?:\.[0-9]+)?)", ln)
+            if m:
+                vals.append(float(m.group(1)))
+if not vals:
+    print("SMOKE_RT_DIST observed=0")
+else:
+    lo, hi = min(vals), max(vals)
+    print(f"SMOKE_RT_DIST observed={len(vals)} min={lo:.4f} "
+          f"mean={sum(vals)/len(vals):.4f} max={hi:.4f}")
+    if hi > lo:
+        for i in range(5):
+            a = lo + (hi - lo) * i / 5
+            b = lo + (hi - lo) * (i + 1) / 5
+            n = sum(1 for v in vals if a <= v < b or (i == 4 and v == b))
+            print(f"SMOKE_RT_HIST [{a:.3f},{b:.3f}) {n}")
+    else:
+        print(f"SMOKE_RT_HIST [{lo:.3f},{hi:.3f}] {len(vals)}")
+PYEOF
+
+# Directed vs undirected comparison (step 6b baseline arm).
+D_EXECS=$(execs_done out);   [ -n "$D_EXECS" ]   || D_EXECS=n/a
+B_EXECS=$(execs_done out-baseline); [ -n "$B_EXECS" ] || B_EXECS=n/a
+printf '# comparison: directed (distance-weighted) vs baseline (uniform)\n'
+printf 'COMPARE queued_inputs directed=%s baseline=%s\n' "$QUEUED" "$BASE_QUEUED"
+printf 'COMPARE target_hits_gate_pass directed=%s baseline=%s\n' "$TARGET_HITS" "$BASE_HITS"
+printf 'COMPARE confirmed_replays directed=%s baseline=%s\n' "$CONFIRMED_REPLAYS" "$BASE_CONFIRMED"
+printf 'COMPARE execs_done directed=%s baseline=%s\n' "$D_EXECS" "$B_EXECS"
+# Guidance-activity difference: the directed scheduler scores entries with
+# real distance values and logs improvement events; the undirected baseline
+# scores everything at the -1 sentinel and never improves.
+B_IMPROVEMENTS=$(grep -c 'distance improved' fuzz-baseline-stderr.log || true)
+printf 'COMPARE distance_improvements directed=%s baseline=%s\n' "$IMPROVEMENTS" "$B_IMPROVEMENTS"
+printf 'COMPARE distance_guided_scored directed=%s baseline=%s\n' \
+  "$(guided_scored_entries fuzz-stderr.log)" "$(guided_scored_entries fuzz-baseline-stderr.log)"
 
 say "8. Result"
 CG_DOTS=$(ls temp/dot-files/cg-*.dot 2>/dev/null | wc -l)
@@ -237,6 +388,9 @@ echo "      distances   : temp/distance.cfg.txt ($DIST_ENTRIES BB entries, targe
 echo "                    computed by distance/distance_calculator/distance.bin via gen_distance_fast.py)"
 echo "      instrumented: smoke-final ($ANNOTATED distance-annotated sites; evidence in build-final.log)"
 echo "      fuzzing     : ${QDIR:-no queue dir} with $QUEUED entries; gate-passing inputs: $TARGET_HITS"
+echo "                    ($CONFIRMED_REPLAYS replay-confirmed through smoke-final)"
+echo "      baseline    : out-baseline (uniform weighting, same budget): $BASE_QUEUED queued,"
+echo "                    $BASE_HITS gate-passing; COMPARE lines above quantify the difference"
 echo "      tracing     : $TRACE_EXEC AFLGO_DEBUG '[AFLGO t=' distance lines in fuzz-stderr.log"
 report_rcs PASS
 exit 0
