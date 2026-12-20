@@ -2,7 +2,7 @@
 #
 # Reference-only distance generator for the ORIGINAL AFLGo flow: it assumes
 # an external preprocessing step produced LTO save-temps artifacts
-# (*.0.0.*.bc) and runs 'opt -dot-callgraph' over them. The current AFLGo
+# (*.0.0.*.bc) and runs 'opt -passes=dot-callgraph' over them. The current AFLGo
 # pipeline relies on aflgo-pass.so, which emits CG/CFG dots during a normal
 # compile; see distance/gen_distance_fast.py for that flow.
 
