@@ -26,8 +26,8 @@ All directed-fuzzing mechanics are preserved:
 - The call-graph and control-flow-graph distance calculators.
 
 The instrumentation pass uses the modern LLVM Pass Manager API
-(`PassInfoMixin` + `-fpass-plugin`). It builds with LLVM 14 through 23
-(tested with 18 and 23). Call graphs and CFGs are emitted by the pass at
+(`PassInfoMixin` + `-fpass-plugin`). It requires LLVM 18 or newer
+(verified with 18 and 23). Call graphs and CFGs are emitted by the pass at
 compile time, so the old LTO + Gold linker + `save-temps` workflow is gone.
 
 Layout:
@@ -76,7 +76,7 @@ cd examples
 
 # Requirements
 
-- clang + llvm-config (LLVM 14-23; tested with 18 and 23)
+- clang + llvm-config, LLVM 18 or newer (verified with 18.1.3 and 23.1.x)
 - Boost (headers + program_options, graph, regex) for `distance.bin`
 - cmake, make, python3
 - No Gold linker plugin, no LTO save-temps, no LLVM source build
@@ -155,6 +155,11 @@ export AFLGO=$PWD
 
 4. Generate call graphs and intra-procedural CFGs (preprocessing build):
 
+   There is no separate external preprocessing step. `aflgo-clang`
+   injects the AFLGo pass (`aflgo-pass.so`) into a normal clang compile
+   with `-fpass-plugin`. The pass emits the call-graph and CFG
+   artifacts during that compile.
+
    ```bash
    export CC=$AFLGO/instrument/aflgo-clang
    export CXX=$AFLGO/instrument/aflgo-clang++
@@ -211,9 +216,12 @@ export AFLGO=$PWD
    ```
 
    **Note**: If `distance.cfg.txt` is empty, see `$TMP_DIR/step*.log`.
-   The old `gen_distance_orig.sh` needs `opt -dot-callgraph`, which LLVM 17+
-   removed; use the script above. Add `-p` to use `distance.py` instead of
-   `distance.bin` (needs python networkx + pydot).
+   For reference, `gen_distance_orig.sh` targets the legacy
+   external-preprocessing flow. It expects `*.0.0.*.bc` LTO save-temps
+   artifacts and runs `opt -passes=dot-callgraph`, the supported LLVM 18+
+   form. Use `gen_distance_fast.py` for the pass-based flow. Add `-p`
+   to use `distance.py` instead of `distance.bin` (needs python networkx
+   + pydot).
 
 6. Instrument the subject with distances:
 
@@ -295,8 +303,10 @@ and applies the AFLGo power schedule in `calculate_score()`.
 - **Distance file freshness**: `distance.cfg.txt` matches one source
   revision. Recompile the same revision only; changed line numbers shift
   the basic-block names and silently drop stale entries.
-- **gen_distance_orig.sh** needs `opt -dot-callgraph`, which LLVM 17+
-  removed. It is kept for reference. Use `gen_distance_fast.py`.
+- **gen_distance_orig.sh** is a reference implementation of the legacy
+  external-preprocessing flow. It expects `*.0.0.*.bc` LTO save-temps
+  artifacts and runs `opt -passes=dot-callgraph`, the supported LLVM 18+
+  form. Use `gen_distance_fast.py` for the pass-based flow.
 - **Optional backend modes**: `build.sh` builds the AFL++ core with
   `NO_QEMU=1 NO_NYX=1 NO_UNICORN=1 NO_FRIDA=1`. These optional modes are
   skipped, because AFLGo instruments targets with its own LLVM pass. Run
