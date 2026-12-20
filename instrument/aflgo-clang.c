@@ -146,9 +146,11 @@ static void edit_params(u32 argc, char** argv) {
      http://clang.llvm.org/docs/SanitizerCoverage.html#tracing-pcs-with-guards */
 
 #ifdef USE_TRACE_PC
+  /* trace-pc-guard coverage mode via clang's built-in SanitizerCoverage
+     (valid on LLVM 18+). The old '-mllvm -sanitizer-coverage-block-threshold=0'
+     knob does not exist in LLVM 18/23 (clang rejects it), so only the
+     driver-level mode flag is passed; clang applies built-in defaults. */
   cc_params[cc_par_cnt++] = "-fsanitize-coverage=trace-pc-guard";
-  cc_params[cc_par_cnt++] = "-mllvm";
-  cc_params[cc_par_cnt++] = "-sanitizer-coverage-block-threshold=0";
 #  error AFLGO has not supported trace-pc-guard yet
 #else
   /* Modern clang (>= 14) loads pass plugins with -fpass-plugin; the old

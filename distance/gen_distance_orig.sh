@@ -1,4 +1,10 @@
 #!/bin/bash
+#
+# Reference-only distance generator for the ORIGINAL AFLGo flow: it assumes
+# an external preprocessing step produced LTO save-temps artifacts
+# (*.0.0.*.bc) and runs 'opt -dot-callgraph' over them. The current AFLGo
+# pipeline relies on aflgo-pass.so, which emits CG/CFG dots during a normal
+# compile; see distance/gen_distance_fast.py for that flow.
 
 if [ $# -lt 2 ]; then
   echo "Usage: $0 <binaries-directory> <temporary-directory> [fuzzer-name]"
@@ -26,8 +32,16 @@ if [ -z "$BINARIES" ]; then echo "Couldn't find binaries folder ($1)."; exit 1; 
 if ! [ -d "$BINARIES" ]; then echo "No directory: $BINARIES."; exit 1; fi
 if [ -z "$TMPDIR" ]; then echo "Couldn't find temporary directory ($3)."; exit 1; fi
 
+# Legacy input check: this script expects LTO save-temps artifacts from the old
+# Gold+LTO flow. The current pipeline emits CG/CFG dots inside aflgo-pass.so at
+# compile time instead (see gen_distance_fast.py).
 binaries=$(find $BINARIES -maxdepth 1 -name "*.0.0.*.bc" | rev | cut -d. -f5- | rev)
-if [ -z "$binaries" ]; then echo "Couldn't find any binaries in folder $BINARIES."; exit; fi
+if [ -z "$binaries" ]; then
+  echo "Couldn't find any *.0.0.*.bc LTO save-temps artifacts in folder $BINARIES."
+  echo "This script targets the legacy external-preprocessing flow; for the current"
+  echo "AFLGo pass-based flow use distance/gen_distance_fast.py instead."
+  exit 1
+fi
 
 if [ -z $(which python) ] && [ -z $(which python3) ]; then echo "Please install Python"; exit 1; fi
 #if python -c "import pydotplus"; then echo "Install python package: pydotplus (sudo pip install pydotplus)"; exit 1; fi
@@ -63,13 +77,17 @@ if [ $RESUME -le $STEP ]; then
 
       echo "($STEP) Constructing CG for $binary.."
       prefix="$TMPDIR/dot-files/$(basename $binary)"
-      while ! opt -dot-callgraph $binary.0.0.*.bc -callgraph-dot-filename-prefix $prefix >/dev/null 2> $TMPDIR/step${STEP}.log ; do
-        echo -e "\e[93;1m[!]\e[0m Could not generate call graph. Repeating.."
-      done
-
-      #Remove repeated lines and rename
-      awk '!a[$0]++' $(basename $binary).callgraph.dot > callgraph.$(basename $binary).dot
-      rm $(basename $binary).callgraph.dot
+      # LLVM 17+ new pass manager form: the bare 'opt -dot-callgraph' driver flag was
+      # removed; use -passes= (verified on opt 18 and 23). A single attempt replaces the
+      # old retry loop, which spun forever on deterministic failures.
+      if opt -passes=dot-callgraph $binary.0.0.*.bc -callgraph-dot-filename-prefix=$prefix -disable-output >/dev/null 2> $TMPDIR/step${STEP}.log; then
+        #Remove repeated lines and rename
+        awk '!a[$0]++' $(basename $binary).callgraph.dot > callgraph.$(basename $binary).dot
+        rm $(basename $binary).callgraph.dot
+      else
+        echo -e "\e[93;1m[!]\e[0m Could not generate call graph for $binary (see step${STEP}.log)."
+        FAIL=1
+      fi
     done
 
     #Integrate several call graphs into one
@@ -80,13 +98,17 @@ if [ $RESUME -le $STEP ]; then
 
     echo "($STEP) Constructing CG for $fuzzer.."
     prefix="$TMPDIR/dot-files/$(basename $fuzzer)"
-    while ! opt -dot-callgraph $fuzzer.0.0.*.bc -callgraph-dot-filename-prefix $prefix >/dev/null 2> $TMPDIR/step${STEP}.log ; do
-      echo -e "\e[93;1m[!]\e[0m Could not generate call graph. Repeating.."
-    done
-
-    #Remove repeated lines and rename
-    awk '!a[$0]++' $(basename $fuzzer).callgraph.dot > callgraph.dot
-    rm $(basename $fuzzer).callgraph.dot
+    # LLVM 17+ new pass manager form: the bare 'opt -dot-callgraph' driver flag was
+    # removed; use -passes= (verified on opt 18 and 23). A single attempt replaces the
+    # old retry loop, which spun forever on deterministic failures.
+    if opt -passes=dot-callgraph $fuzzer.0.0.*.bc -callgraph-dot-filename-prefix=$prefix -disable-output >/dev/null 2> $TMPDIR/step${STEP}.log; then
+      #Remove repeated lines and rename
+      awk '!a[$0]++' $(basename $fuzzer).callgraph.dot > callgraph.dot
+      rm $(basename $fuzzer).callgraph.dot
+    else
+      echo -e "\e[93;1m[!]\e[0m Could not generate call graph for $fuzzer (see step${STEP}.log)."
+      FAIL=1
+    fi
 
   fi
 fi

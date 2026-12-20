@@ -41,7 +41,7 @@ It is slightly slower and can cause issues with targets with very early construc
 * The LLVM linker collects all LTO files to link and instruments them so that we
   have non-colliding edge coverage.
 * We use a new (for afl) edge coverage - which is the same as in llvm
-  -fsanitize=coverage edge coverage mode. :)
+  -fsanitize-coverage=trace-pc-guard edge coverage mode. :)
 
 The result:
 

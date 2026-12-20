@@ -26,7 +26,7 @@ Note that you can use the driver too for FRIDA mode (`-O`).
 
 aflpp_qemu_driver is used for libfuzzer `LLVMFuzzerTestOneInput()` targets that
 are to be fuzzed in QEMU mode. So compile them with clang/clang++, without
--fsantize=fuzzer or afl-clang-fast, and link in libAFLQemuDriver.a:
+-fsanitize=fuzzer or afl-clang-fast, and link in libAFLQemuDriver.a:
 
 `clang++ -o fuzz fuzzer_harness.cc libAFLQemuDriver.a [plus required linking]`.
 

@@ -39,7 +39,7 @@ fairly broad use of environment variables instead:
           export CC=afl-cc
           export CXX=afl-c++
           export AFL_NOOPT=1
-          ./configure --disable-shared --disabler-werror
+          ./configure --disable-shared --disable-werror
           unset AFL_NOOPT
           make
     ```

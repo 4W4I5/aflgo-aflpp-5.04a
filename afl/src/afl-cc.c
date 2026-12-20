@@ -290,13 +290,9 @@ static inline void load_llvm_pass(aflcc_state_t *aflcc, u8 *pass) {
 
   }
 
-#if LLVM_MAJOR < 16
-  #if LLVM_MAJOR < 15
-  insert_param(aflcc, "-fno-legacy-pass-manager");
-  #else
-  insert_param(aflcc, "-fexperimental-new-pass-manager");
-  #endif
-#endif
+/* New pass manager is the clang driver default on LLVM 16+; no pass-manager
+   flag is needed (the removed -fno-legacy-pass-manager and
+   -fexperimental-new-pass-manager options are gone from the driver). */
   insert_object(aflcc, pass, "-fpass-plugin=%s", 0);
 
 }
@@ -2082,7 +2078,14 @@ void add_sanitizers(aflcc_state_t *aflcc, char **envp) {
 
   if (getenv("AFL_USE_RTSAN") && !aflcc->have_rtsan) {
 
-    insert_param(aflcc, "-fsanitize=realtime");
+    /* Realtime Sanitizer (-fsanitize=realtime) exists from LLVM/Clang 20 onward;
+       clang 18 rejects the 'realtime' value. On older clangs fall back to the
+       thread sanitizer, which is valid on all supported majors. */
+    #if LLVM_MAJOR >= 20
+      insert_param(aflcc, "-fsanitize=realtime");
+    #else
+      insert_param(aflcc, "-fsanitize=thread");
+    #endif
     aflcc->have_rtsan = 1;
 
   }
@@ -2205,13 +2208,9 @@ void add_optimized_pcguard(aflcc_state_t *aflcc) {
 
   } else {
 
-    #if LLVM_MAJOR < 16
-      #if LLVM_MAJOR < 15
-    insert_param(aflcc, "-fno-legacy-pass-manager");
-      #else
-    insert_param(aflcc, "-fexperimental-new-pass-manager");
-      #endif
-    #endif
+    /* New pass manager is the clang driver default on LLVM 16+; no pass-manager
+       flag is needed (the removed -fno-legacy-pass-manager and
+       -fexperimental-new-pass-manager options are gone from the driver). */
     insert_object(aflcc, "SanitizerCoveragePCGUARD.so", "-fpass-plugin=%s", 0);
 
   }
@@ -2448,10 +2447,8 @@ void add_lto_passes(aflcc_state_t *aflcc) {
   insert_object(aflcc, "SanitizerCoverageLTO.so", "-Wl,--load-pass-plugin=%s",
                 0);
 #elif defined(AFL_CLANG_LDPATH)
-  insert_param(aflcc, "-Wl,--lto-legacy-pass-manager");
   insert_object(aflcc, "SanitizerCoverageLTO.so", "-Wl,-mllvm=-load=%s", 0);
 #else
-  insert_param(aflcc, "-fno-experimental-new-pass-manager");
   insert_object(aflcc, "SanitizerCoverageLTO.so", "-Wl,-mllvm=-load=%s", 0);
 #endif
 
@@ -2643,7 +2640,8 @@ void add_gcc_plugin(aflcc_state_t *aflcc) {
   insert_object(aflcc, "afl-gcc-pass.so", "-fplugin=%s", 0);
 
   insert_param(aflcc, "-fno-if-conversion");
-  insert_param(aflcc, "-fno-if-conversion2");
+  /* No '-fno-if-conversion2': modern GCC and clang have no such flag;
+     if-conversion is controlled by '-fno-if-conversion' above. */
 
 }
 
@@ -2808,9 +2806,13 @@ param_st parse_misc_params(aflcc_state_t *aflcc, u8 *cur_argv, u8 scan) {
 
     SCAN_KEEP(aflcc->have_c, 1);
 
-  } else if (!strcmp(cur_argv, "-static-libasan")) {
+  } else if (!strcmp(cur_argv, "-static-libasan") ||
+             !strcmp(cur_argv, "-static-libsan")) {
 
     SCAN_KEEP(aflcc->have_staticasan, 1);
+
+    /* clang 18+ names this flag -static-libsan; forward the valid spelling */
+    strcpy((char*)cur_argv, "-static-libsan");
 
   } else if (strstr(cur_argv, "librustc") && strstr(cur_argv, "_rt.asan.a")) {
 
@@ -2846,6 +2848,9 @@ param_st parse_misc_params(aflcc_state_t *aflcc, u8 *cur_argv, u8 scan) {
 
     SCAN_KEEP(aflcc->have_unroll, 1);
 
+    /* Forward the valid spelling: clang wants -funroll-loops */
+    strcpy((char*)cur_argv, "-funroll-loops");
+
   } else if (!strncmp(cur_argv, "--afl", 5)) {
 
     if (scan)
@@ -2855,10 +2860,10 @@ param_st parse_misc_params(aflcc_state_t *aflcc, u8 *cur_argv, u8 scan) {
 
   } else if (!strncmp(cur_argv, "-fno-unroll", 11)) {
 
-    if (scan)
-      final_ = PARAM_SCAN;
-    else
-      final_ = PARAM_DROP;
+    SCAN_KEEP(aflcc->have_unroll, 1);
+    /* Forward the valid spelling -fno-unroll-loops; setting have_unroll also
+       suppresses the default '-funroll-loops' insertion in add_misc_params. */
+    strcpy((char*)cur_argv, "-fno-unroll-loops");
 
   } else if (!strcmp(cur_argv, "-pipe") && aflcc->compiler_mode == GCC_PLUGIN) {
 
@@ -3545,7 +3550,8 @@ static const char *get_source_filename(u32 argc, char **argv) {
       "-Xpreprocessor",
       "-Xassembler",
       "-Xlinker",
-      "-aux-info",
+      /* clang has no -aux-info (GCC-only option); IR output uses value-less
+         -emit-llvm, which stays out of this value-taking list. */
       "-T",
       NULL};
 

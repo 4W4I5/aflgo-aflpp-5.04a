@@ -362,7 +362,7 @@ static void __tokencap_dump(const u8 *ptr, size_t len, u8 is_text) {
 }
 
 /* Replacements for strcmp(), memcmp(), and so on. Note that these will be used
-   only if the target is compiled with -fno-builtins and linked dynamically. */
+   only if the target is compiled with -fno-builtin and linked dynamically. */
 
 #undef strcmp
 

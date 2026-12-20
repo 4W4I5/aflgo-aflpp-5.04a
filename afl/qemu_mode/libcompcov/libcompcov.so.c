@@ -204,7 +204,7 @@ static u8 __compcov_is_in_bound(const void *ptr) {
 }
 
 /* Replacements for strcmp(), memcmp(), and so on. Note that these will be used
-   only if the target is compiled with -fno-builtins and linked dynamically. */
+   only if the target is compiled with -fno-builtin and linked dynamically. */
 
 #undef strcmp
 
