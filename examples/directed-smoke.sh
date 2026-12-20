@@ -49,6 +49,7 @@ export PATH="/usr/lib/llvm-23/bin:$PATH"
 AFLGO=${AFLGO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 FUZZ_SECS=${1:-90}
 WORK=${AFLGO_WORK_DIR:-$(mktemp -d /tmp/aflgo-smoke-XXXXXX)}
+mkdir -p "$WORK" || { echo "[-] cannot create work dir: $WORK" >&2; exit 1; }
 
 # Per-step timeout guards in seconds; override via environment if needed.
 BUILD_TIMEOUT=${BUILD_TIMEOUT:-300}   # instrumenter build stages
