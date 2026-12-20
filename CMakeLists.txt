@@ -39,6 +39,10 @@ string(REGEX REPLACE "\n.*" "" AFLGO_CLANG_VERSION_LINE "${AFLGO_CLANG_VERSION_O
 message(STATUS "Clang package dir: ${Clang_DIR}")
 message(STATUS "Compiler: ${AFLGO_CLANG_VERSION_LINE}")
 
+# Mirrors the instrument/Makefile AFLGO_TRACING knob (default OFF): enable
+# per-BB profiling hooks (llvm_profiling_call) inside aflgo-pass.
+option(AFLGO_TRACING "Enable AFLGO BB-name tracing hooks in aflgo-pass" OFF)
+
 # Instrumentation pass plugin, loaded by clang with -fpass-plugin.
 add_library(aflgo-pass MODULE instrument/aflgo-pass.so.cc)
 set_target_properties(aflgo-pass PROPERTIES
@@ -52,11 +56,23 @@ target_compile_definitions(aflgo-pass PRIVATE -D_GNU_SOURCE)
 # ISS-024: match instrument/Makefile's warning posture (-Wall with
 # pointer-sign relaxed) so the CMake path does not diverge from it.
 target_compile_options(aflgo-pass PRIVATE -fno-rtti -Wall -Wno-pointer-sign)
+if(AFLGO_TRACING)
+  target_compile_definitions(aflgo-pass PRIVATE -DAFLGO_TRACING=1)
+endif()
 
 # Wrapper driver that injects the pass when compiling user code.
 add_executable(aflgo-clang instrument/aflgo-clang.c)
 set_target_properties(aflgo-clang PROPERTIES C_STANDARD 11)
-target_compile_definitions(aflgo-clang PRIVATE -D_GNU_SOURCE)
+# Stamp the LLVM major so aflgo-clang can refuse a cross-major plugin load
+# (mirrors the instrument/Makefile -DAFL_PASS_LLVM_MAJOR stamp). Derive the
+# major from LLVM_PACKAGE_VERSION (e.g. "23.1.8" -> 23); an empty value
+# would expand to "vmajor != " in aflgo-clang.c and fail compilation.
+string(REGEX REPLACE "^([0-9]+).*" "\\1" AFLGO_LLVM_MAJOR "${LLVM_PACKAGE_VERSION}")
+if(NOT AFLGO_LLVM_MAJOR MATCHES "^[0-9]+$")
+  message(FATAL_ERROR "Could not derive LLVM major from '${LLVM_PACKAGE_VERSION}'")
+endif()
+target_compile_definitions(aflgo-clang PRIVATE -D_GNU_SOURCE
+  -DAFL_PASS_LLVM_MAJOR=${AFLGO_LLVM_MAJOR})
 # ISS-024: match instrument/Makefile's warning posture (-Wall with the
 # pointer-signedness noise C string handling legitimately produces relaxed)
 # so the CMake path does not diverge from the Makefile build.
