@@ -76,17 +76,20 @@ LLVM_MAJOR_NUM = $(shell $(LLVM_CONFIG) --version 2>/dev/null | cut -d. -f1)
 # instrument binary records the toolchain config it must be built with in a
 # <target>.toolchain marker file. The pattern rule below regenerates a
 # witness whenever the recorded config differs from the current request, so
-# round-trips like TOOLCHAIN=18 -> 23 -> 18 always force a real rebuild. A
-# single shared stamp keyed by toolchain name only tracks config *changes*
-# and misses A->B->A (the binary from B is left in place under an A request).
-# Repeated builds with the same config leave the witness untouched, so the
-# incremental behaviour is preserved.
+# round-trips like TOOLCHAIN=18 -> 23 -> 18 always force a real rebuild. The
+# recorded config also includes the AFLGO_TRACING knob, so toggling it forces
+# a real rebuild of every target without make clean. A single shared stamp
+# keyed by toolchain name only tracks config *changes* and misses A->B->A
+# (the binary from B is left in place under an A request). Repeated builds
+# with the same config leave the witness untouched, so the incremental
+# behaviour is preserved.
 .PHONY: .FORCE
 .FORCE:
 
 %.toolchain: .FORCE
-	@req=$$(printf 'TOOLCHAIN=%s\nLLVM_CONFIG=%s\nCC=%s\nCXX=%s\nLLVM_MAJOR=%s' \
-	  '$(strip $(TOOLCHAIN))' '$(LLVM_CONFIG)' '$(CC)' '$(CXX)' '$(LLVM_MAJOR_NUM)'); \
+	@req=$$(printf 'TOOLCHAIN=%s\nLLVM_CONFIG=%s\nCC=%s\nCXX=%s\nLLVM_MAJOR=%s\nAFLGO_TRACING=%s' \
+	  '$(strip $(TOOLCHAIN))' '$(LLVM_CONFIG)' '$(CC)' '$(CXX)' '$(LLVM_MAJOR_NUM)' \
+	  '$(strip $(AFLGO_TRACING))'); \
 	if [ ! -f $@ ] || [ "$$(cat $@ 2>/dev/null)" != "$$req" ]; then \
 	  printf '%s\n' "$$req" > $@.new; \
 	  mv $@.new $@; \

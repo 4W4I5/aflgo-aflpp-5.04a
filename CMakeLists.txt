@@ -78,6 +78,78 @@ target_compile_definitions(aflgo-clang PRIVATE -D_GNU_SOURCE
 # so the CMake path does not diverge from the Makefile build.
 target_compile_options(aflgo-clang PRIVATE -Wall -Wno-pointer-sign)
 
+# Runtime objects that aflgo-clang links into every instrumented target at
+# build time (mirrors the instrument/Makefile PROGS rules for aflgo-runtime*.o).
+# The wrapper locates them next to itself (dirname of argv[0], or under
+# $AFLGO/instrument), so they are built at the top of the build directory,
+# alongside aflgo-clang and aflgo-pass.so. Flags mirror the Makefile CFLAGS
+# used by the runtime rules: -fPIC on all variants; the AFLGO_TRACING knob
+# adds -DAFLGO_TRACING=1 exactly as it does for aflgo-pass above. The -m32/
+# -m64 bitness variants are best-effort, like the Makefile rules: a toolchain
+# without multilib support simply falls back to aflgo-runtime.o at link time.
+set(AFLGO_RUNTIME_SRC ${CMAKE_CURRENT_SOURCE_DIR}/instrument/aflgo-runtime.o.c)
+
+# Mirror instrument/Makefile's VERSION (base plus the vendored backend suffix
+# read from afl/AFLGO-VENDOR.txt) for the -DAFLGO_VERSION define.
+set(AFLGO_INSTRUMENTER_VERSION "2.0")
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/afl/AFLGO-VENDOR.txt)
+  file(READ ${CMAKE_CURRENT_SOURCE_DIR}/afl/AFLGO-VENDOR.txt AFLGO_VENDOR_TEXT)
+  string(REGEX MATCH "[0-9]+\\.[0-9]+[a-z]?" AFLGO_BACKEND_VERSION "${AFLGO_VENDOR_TEXT}")
+  if(AFLGO_BACKEND_VERSION)
+    string(APPEND AFLGO_INSTRUMENTER_VERSION "+backend-${AFLGO_BACKEND_VERSION}")
+  endif()
+endif()
+
+# Shared flag set for all three runtime-object variants (Makefile CFLAGS).
+set(AFLGO_RUNTIME_CFLAGS
+    -O3 -funroll-loops
+    -Wall -Wno-pointer-sign
+    -D_FORTIFY_SOURCE=2 -g
+    "-DAFLGO_VERSION=\"${AFLGO_INSTRUMENTER_VERSION}\""
+    "-DAFL_PASS_LLVM_MAJOR=${AFLG...R}")
+if(AFLGO_TRACING)
+  list(APPEND AFLGO_RUNTIME_CFLAGS -DAFLGO_TRACING=1)
+endif()
+
+# Custom commands only rerun when a DEPENDS file changes, so record the
+# compile configuration in a stamp and depend on it (the CMake counterpart
+# of the Makefile's %.toolchain witness): toggling AFLGO_TRACING or swapping
+# the compiler forces a real rebuild of every runtime object.
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime.config.stamp
+     CONTENT "AFLGO_INSTRUMENTER_VERSION=${AFLGO_INSTRUMENTER_VERSION}\nC_COMPILER=${CMAKE_C_COMPILER}\nAFLGO_TRACING=${AFLGO_TRACING}\n")
+
+# Generic runtime object: $(CC) $(CFLAGS) -fPIC -c aflgo-runtime.o.c.
+add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime.o
+  COMMAND ${CMAKE_C_COMPILER} ${AFLGO_RUNTIME_CFLAGS} -fPIC
+          -c ${AFLGO_RUNTIME_SRC} -o ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime.o
+  DEPENDS ${AFLGO_RUNTIME_SRC} ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime.config.stamp)
+
+# Bitness variants (-m32 / -m64): best-effort like the Makefile -- a failure
+# here is a warning, and aflgo-clang falls back to aflgo-runtime.o for those
+# builds (the ISS-006 bitness fallback in the wrapper).
+add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime-32.o
+  COMMAND ${CMAKE_COMMAND} -E echo "[*] Building 32-bit variant of aflgo runtime (-m32)..."
+  COMMAND ${CMAKE_C_COMPILER} ${AFLGO_RUNTIME_CFLAGS} -m32 -fPIC
+          -c ${AFLGO_RUNTIME_SRC} -o ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime-32.o
+          || echo "[!] WARNING: aflgo-runtime-32.o not built (-m32 unsupported); aflgo-clang falls back to aflgo-runtime.o"
+  DEPENDS ${AFLGO_RUNTIME_SRC} ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime.config.stamp)
+add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime-64.o
+  COMMAND ${CMAKE_COMMAND} -E echo "[*] Building 64-bit variant of aflgo runtime (-m64)..."
+  COMMAND ${CMAKE_C_COMPILER} ${AFLGO_RUNTIME_CFLAGS} -m64 -fPIC
+          -c ${AFLGO_RUNTIME_SRC} -o ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime-64.o
+          || echo "[!] WARNING: aflgo-runtime-64.o not built (-m64 unsupported); aflgo-clang falls back to aflgo-runtime.o"
+  DEPENDS ${AFLGO_RUNTIME_SRC} ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime.config.stamp)
+
+# Bundle the three variants into one target so a plain build produces every
+# runtime object aflgo-clang links at target-build time.
+add_custom_target(aflgo-runtime ALL
+  DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime.o
+          ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime-32.o
+          ${CMAKE_CURRENT_BINARY_DIR}/aflgo-runtime-64.o)
+
 # Distance calculator (Boost-based graph utility).
 # Mirrors distance/distance_calculator/CMakeLists.txt: one C++14 executable
 # linked against Boost program_options, graph and regex.
