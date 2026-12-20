@@ -721,12 +721,22 @@ struct AFLGoPass : public PassInfoMixin<AFLGoPass> {
           auto *TI = BB.getTerminator();
           IRBuilder<> Builder(TI);
 
-          Value *bbnameVal = Builder.CreateGlobalStringPtr(bb_name);
+          /* Version-portable tracing hooks (compile-verified on LLVM 18 and
+             23). CreateGlobalStringPtr survives only through LLVM 18; under
+             opaque pointers (the default on every supported major) the
+             global string variable from CreateGlobalString is already a
+             pointer to its first character. AFLGoI8PtrTy replaces
+             Type::getInt8PtrTy, which neither target header tree declares. */
+          Value *bbnameVal = Builder.CreateGlobalString(bb_name, "bb_name");
           Type *Args[] = {
-              Type::getInt8PtrTy(M.getContext()) //uint8_t* bb_name
+              AFLGoI8PtrTy(M.getContext()) /* i8* (const char*) bb_name */
           };
-          FunctionType *FTy = FunctionType::get(Type::getVoidTy(M.getContext()), Args, false);
-          Constant *instrumented = M.getOrInsertFunction("llvm_profiling_call", FTy);
+          FunctionType *FTy =
+              FunctionType::get(Type::getVoidTy(M.getContext()), Args, false);
+          /* getOrInsertFunction(StringRef, FunctionType*) returns a
+             FunctionCallee on every supported major (18 through 23). */
+          FunctionCallee instrumented =
+              M.getOrInsertFunction("llvm_profiling_call", FTy);
           Builder.CreateCall(instrumented, {bbnameVal});
 #endif
 
