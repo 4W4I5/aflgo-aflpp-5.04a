@@ -128,12 +128,16 @@ if [ $RESUME -le $STEP ]; then
   fi
 
   printf "($STEP) Computing distance for control-flow graphs "
-  for f in $(ls -1d $TMPDIR/dot-files/cfg.*.dot); do
+  # Parallel per-function distance computation: dist_one() processes each
+  # cfg.*.dot independently; -P scales with cores (override with
+  # AFLGO_DIST_JOBS). Output files are per-function, so workers never collide.
+  dist_one() {
+  local f=$1
 
     # Skip CFGs of functions we are not calling
     if ! grep "$(basename $f | cut -d. -f2)" $TMPDIR/dot-files/callgraph.dot >/dev/null; then
       printf "\nSkipping $f..\n"
-      continue
+      return 0
     fi
 
     #Clean up duplicate lines and \" in labels (bug in Pydotplus)
@@ -153,7 +157,10 @@ if [ $RESUME -le $STEP ]; then
     #if [ $FAIL -eq 1 ]; then
     #  next_step #Fail asap.
     #fi
-  done
+  }
+  export -f dist_one
+  export TMPDIR AFLGO STEP
+  ls -1d $TMPDIR/dot-files/cfg.*.dot | xargs -P "${AFLGO_DIST_JOBS:-$(nproc)}" -I{} bash -c 'dist_one "$1"' _ {}
   echo ""
 
   cat $TMPDIR/dot-files/*.distances.txt > $TMPDIR/distance.cfg.txt
