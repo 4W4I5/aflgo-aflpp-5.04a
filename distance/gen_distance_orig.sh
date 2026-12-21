@@ -127,7 +127,8 @@ if [ $RESUME -le $STEP ]; then
     next_step
   fi
 
-  printf "($STEP) Computing distance for control-flow graphs "
+  # Workers run silently; one summary line reports the stage result.
+  echo "($STEP) Computing per-function CFG distances in parallel ($(nproc) workers, override with AFLGO_DIST_JOBS)."
   # Parallel per-function distance computation: dist_one() processes each
   # cfg.*.dot independently; -P scales with cores (override with
   # AFLGO_DIST_JOBS). Output files are per-function, so workers never collide.
@@ -136,7 +137,6 @@ if [ $RESUME -le $STEP ]; then
 
     # Skip CFGs of functions we are not calling
     if ! grep "$(basename $f | cut -d. -f2)" $TMPDIR/dot-files/callgraph.dot >/dev/null; then
-      printf "\nSkipping $f..\n"
       return 0
     fi
 
@@ -148,8 +148,7 @@ if [ $RESUME -le $STEP ]; then
     sed -i 's/\[.\"]//g' $f
     sed -i 's/\(^\s*[0-9a-zA-Z_]*\):[a-zA-Z0-9]*\( -> \)/\1\2/g' $f
 
-    #Compute distance
-    printf "\nComputing distance for $f..\n"
+    #Compute distance (workers stay silent; failures still echo a warning)
     $AFLGO/distance/distance_calculator/distance.py -d $f -t $TMPDIR/BBtargets.txt -n $TMPDIR/BBnames.txt -s $TMPDIR/BBcalls.txt -c $TMPDIR/distance.callgraph.txt -o ${f}.distances.txt >> $TMPDIR/step${STEP}.log 2>&1 #|| FAIL=1
     if [ $? -ne 0 ]; then
       echo -e "\e[93;1m[!]\e[0m Could not calculate distance for $f."
@@ -161,7 +160,9 @@ if [ $RESUME -le $STEP ]; then
   export -f dist_one
   export TMPDIR AFLGO STEP
   ls -1d $TMPDIR/dot-files/cfg.*.dot | xargs -P "${AFLGO_DIST_JOBS:-$(nproc)}" -I{} bash -c 'dist_one "$1"' _ {}
-  echo ""
+  TOTAL_CFG=$(ls -1 $TMPDIR/dot-files/cfg.*.dot 2>/dev/null | wc -l)
+  DONE_CFG=$(ls -1 $TMPDIR/dot-files/*.distances.txt 2>/dev/null | wc -l)
+  echo "($STEP) Distance stage complete: $DONE_CFG of $TOTAL_CFG functions computed, $((TOTAL_CFG - DONE_CFG)) skipped (unreachable in call graph)."
 
   cat $TMPDIR/dot-files/*.distances.txt > $TMPDIR/distance.cfg.txt
 
