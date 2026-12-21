@@ -68,7 +68,7 @@ def distance (name):
     if is_cg:
       for t in targets:
         try:
-          shortest = nx.dijkstra_path_length (G, n, t)
+          shortest = nx.dijkstra_path_length (G_U, n, t)
           d += 1.0 / (1.0 + shortest)
           i += 1
         except nx.NetworkXNoPath:
@@ -113,6 +113,9 @@ if __name__ == '__main__':
 
   print ("\nParsing %s .." % args.dot)
   G = nx.DiGraph(nx.drawing.nx_pydot.read_dot(args.dot))
+  # Undirected view: CG reachability counts both directions, so peer
+  # functions near the target get weights instead of only the caller chain.
+  G_U = G.to_undirected ()
   print (G)
 
   is_cg = "Call graph" in str(G)
